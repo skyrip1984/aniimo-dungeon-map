@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>伊莫摸蛋助手 · 路线规划编辑器</title>
+  <link rel="stylesheet" href="planner.css">
+</head>
+<body>
+  <div class="app">
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-title">伊莫摸蛋助手</div>
+        <div class="brand-sub">S2 混沌路线规划器（离线本地版）</div>
+      </div>
+
+      <section class="panel-block">
+        <div class="block-head">
+          <span>选择地图</span>
+          <div class="head-actions">
+            <select id="batchFilter" title="按批次筛选">
+              <option value="all">全部批次</option>
+              <option value="S2">S2 蓬蓬羊</option>
+              <option value="S1岩">S1 岩球郎</option>
+              <option value="S1初">S1 早期</option>
+            </select>
+            <select id="dirFilter" title="按主入口九宫格筛选">
+              <option value="-1">全部入口</option>
+              <option value="0">入口左上</option>
+              <option value="1">入口上</option>
+              <option value="2">入口右上</option>
+              <option value="3">入口左</option>
+              <option value="4">入口中</option>
+              <option value="5">入口右</option>
+              <option value="6">入口左下</option>
+              <option value="7">入口下</option>
+              <option value="8">入口右下</option>
+            </select>
+          </div>
+        </div>
+        <div id="mapList" class="map-list"></div>
+      </section>
+
+      <section class="panel-block">
+        <div class="block-head">
+          <span>路线列表</span>
+          <div class="head-actions">
+            <button id="btnNewRoute" class="btn-xs accent">+ 新建</button>
+            <button id="btnCloneRoute" class="btn-xs">复制编辑</button>
+          </div>
+        </div>
+        <div id="routeList" class="route-list"></div>
+      </section>
+
+      <section class="panel-block grow">
+        <div class="block-head">
+          <span>房间优先级（点击加入路线）</span>
+        </div>
+        <div id="roomList" class="room-list"></div>
+      </section>
+    </aside>
+
+    <main class="stage-wrap">
+      <header class="toolbar">
+        <div class="mode-group">
+          <button data-mode="select" class="tool-btn active">拖点 / 浏览</button>
+          <button data-mode="draw" class="tool-btn">手工画线</button>
+          <button data-mode="marker" class="tool-btn">添加标点</button>
+          <button id="btnUndo" class="tool-btn">撤销点</button>
+          <button id="btnFit" class="tool-btn">居中全图</button>
+        </div>
+
+        <div class="marker-opts" id="markerOpts" hidden>
+          <select id="markerType">
+            <option value="note">重点/备注</option>
+            <option value="chest">宝箱提醒</option>
+            <option value="danger">危险/绕行</option>
+            <option value="shortcut">跳台/捷径</option>
+          </select>
+          <input id="markerText" type="text" placeholder="标点文字（可选）" maxlength="16">
+        </div>
+
+        <div class="io-group">
+          <button id="btnExport" class="btn-sm accent">导出 JSON</button>
+          <label class="btn-sm" for="importFile">导入 JSON</label>
+          <input id="importFile" type="file" accept=".json" hidden>
+          <button id="btnResetMap" class="btn-sm danger">清空本图自定义</button>
+        </div>
+      </header>
+
+      <div class="canvas-area">
+        <canvas id="mapCanvas"></canvas>
+        <div id="hudInfo" class="hud-info"></div>
+        <div class="hud-hint" id="hudHint">滚轮缩放 · 右键/中键拖动平移 · 编辑自定义路线时可直接拖点、点线段中点插点、右键删点</div>
+      </div>
+
+      <footer class="layer-bar" id="layerBar"></footer>
+    </main>
+  </div>
+
+  <script src="data.js"></script>
+  <script src="planner.js"></script>
+</body>
+</html>

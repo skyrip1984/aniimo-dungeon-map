@@ -1,0 +1,50 @@
+plugins { id 'com.android.application' }
+
+def keystoreProps = new Properties()
+def keystorePropsFile = rootProject.file('keystore.properties')
+if (keystorePropsFile.exists()) {
+    keystorePropsFile.withInputStream { keystoreProps.load(it) }
+}
+def releaseStoreFilePath = keystoreProps.getProperty('storeFile') ?: System.getenv('ANIIMO_STORE_FILE')
+def releaseStorePassword = keystoreProps.getProperty('storePassword') ?: System.getenv('ANIIMO_STORE_PASSWORD')
+def releaseKeyAlias = keystoreProps.getProperty('keyAlias') ?: System.getenv('ANIIMO_KEY_ALIAS')
+def releaseKeyPassword = keystoreProps.getProperty('keyPassword') ?: System.getenv('ANIIMO_KEY_PASSWORD')
+def hasReleaseSigning = releaseStoreFilePath && releaseStorePassword && releaseKeyAlias && releaseKeyPassword && file(releaseStoreFilePath).exists()
+
+android {
+    namespace 'local.aniimo.dungeonmap.mobile'
+    compileSdk 36
+    defaultConfig {
+        applicationId 'local.aniimo.dungeonmap.mobile'
+        minSdk 26
+        targetSdk 36
+        versionCode 7
+        versionName '0.2.1'
+        testInstrumentationRunner 'local.aniimo.dungeonmap.mobile.MobileSmokeInstrumentation'
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+    signingConfigs {
+        if (hasReleaseSigning) {
+            release {
+                storeFile file(releaseStoreFilePath)
+                storePassword releaseStorePassword
+                keyAlias releaseKeyAlias
+                keyPassword releaseKeyPassword
+            }
+        }
+    }
+    buildTypes {
+        release {
+            minifyEnabled false
+            if (hasReleaseSigning) {
+                signingConfig signingConfigs.release
+            }
+        }
+    }
+    lint { abortOnError true }
+}
+
+dependencies { testImplementation 'junit:junit:4.13.2' }

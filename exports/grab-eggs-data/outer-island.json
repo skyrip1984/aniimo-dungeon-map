@@ -1,0 +1,148 @@
+{
+  "sourceScene": 3005,
+  "pmdataSha256": "3c26e59acc4aa156af207e56af733299be8b9de935c64af414588f46c0fed120",
+  "boats": [
+    {
+      "spawnerId": 90937365,
+      "position": [
+        -122.63,
+        13.69,
+        126.19
+      ]
+    },
+    {
+      "spawnerId": 90937374,
+      "position": [
+        -571.28,
+        13.81,
+        -66.89
+      ]
+    },
+    {
+      "spawnerId": 90937383,
+      "position": [
+        498.65,
+        14.14,
+        16.74
+      ]
+    },
+    {
+      "spawnerId": 90937392,
+      "position": [
+        -414.58,
+        14.02,
+        -243.88
+      ]
+    },
+    {
+      "spawnerId": 90937401,
+      "position": [
+        434.4,
+        13.57,
+        -135.34
+      ]
+    }
+  ],
+  "areas": [
+    {
+      "areaId": 41011,
+      "name": "",
+      "entrance": [
+        -522.69,
+        14.83,
+        -44.33
+      ],
+      "exit": [
+        -520.05,
+        14.35,
+        29.42
+      ],
+      "nearestFrontBoat": 90937374,
+      "nearestBackBoat": 90937374,
+      "frontBoatMeters": 53.6,
+      "backBoatMeters": 109.1,
+      "estFrontSec": 20,
+      "estBackSec": 32
+    },
+    {
+      "areaId": 41012,
+      "name": "",
+      "entrance": [
+        -124.16,
+        14.74,
+        69.87
+      ],
+      "exit": [
+        -7.3,
+        17.42,
+        78.53
+      ],
+      "nearestFrontBoat": 90937365,
+      "nearestBackBoat": 90937365,
+      "frontBoatMeters": 56.3,
+      "backBoatMeters": 124.8,
+      "estFrontSec": 20,
+      "estBackSec": 35
+    },
+    {
+      "areaId": 41013,
+      "name": "",
+      "entrance": [
+        445.53,
+        14.89,
+        34.39
+      ],
+      "exit": [
+        378.05,
+        15.28,
+        -5.5
+      ],
+      "nearestFrontBoat": 90937383,
+      "nearestBackBoat": 90937383,
+      "frontBoatMeters": 56.0,
+      "backBoatMeters": 122.6,
+      "estFrontSec": 20,
+      "estBackSec": 34
+    },
+    {
+      "areaId": 41014,
+      "name": "",
+      "entrance": [
+        384.39,
+        14.88,
+        -174.02
+      ],
+      "exit": [
+        264.65,
+        29.25,
+        -172.48
+      ],
+      "nearestFrontBoat": 90937401,
+      "nearestBackBoat": 90937401,
+      "frontBoatMeters": 63.2,
+      "backBoatMeters": 173.8,
+      "estFrontSec": 21,
+      "estBackSec": 44
+    },
+    {
+      "areaId": 41015,
+      "name": "",
+      "entrance": [
+        -400.68,
+        18.77,
+        -173.22
+      ],
+      "exit": [
+        -355.16,
+        14.48,
+        -249.66
+      ],
+      "nearestFrontBoat": 90937392,
+      "nearestBackBoat": 90937392,
+      "frontBoatMeters": 72.0,
+      "backBoatMeters": 59.7,
+      "estFrontSec": 23,
+      "estBackSec": 23
+    }
+  ]
+}

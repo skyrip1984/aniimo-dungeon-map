@@ -1,0 +1,15 @@
+.venv/
+/.vscode/
+__pycache__/
+*.py[cod]
+*.log
+dist/
+mobile/android/.gradle/
+mobile/android/**/build/
+mobile/android/local.properties
+mobile/android/keystore.properties
+*.jks
+*.keystore
+mobile/android/app/src/main/assets/generated/
+mobile/android/app/src/main/res/drawable-nodpi/generated_*.png
+route-planner/assets/

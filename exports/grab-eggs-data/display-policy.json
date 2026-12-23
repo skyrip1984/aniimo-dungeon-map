@@ -1,0 +1,43 @@
+{
+  "scope": {
+    "kind": "dungeon",
+    "sceneIds": [
+      20031,
+      20032,
+      20033,
+      20034,
+      20035,
+      20036,
+      20037,
+      20038,
+      20039,
+      20040,
+      20061,
+      20062,
+      20071,
+      20072,
+      20073,
+      20074,
+      20075,
+      20076,
+      20077,
+      20078,
+      20079,
+      20080
+    ],
+    "displayMode": "single_base_map",
+    "loadLayerTextures": false,
+    "floorDetection": "not_implemented",
+    "markerHeightPolicy": "project_all_heights_to_xz",
+    "monsterTypeIds": [
+      11001200090,
+      11026200090,
+      11080000101
+    ]
+  },
+  "sceneFloorConfigs": {
+    "map_layer_level_data": [],
+    "map_level_config_data": [],
+    "map_level_config_load_data": []
+  }
+}
