@@ -315,7 +315,7 @@ final class MapRepository {
         p.setStyle(Paint.Style.FILL);
         p.setColor(haloColor);
         c.drawCircle(cx, cy, half + 8f, p);
-        p.setColor(0xe8102630);
+        p.setColor(0xe816181d);
         c.drawCircle(cx, cy, half + 2f, p);
         p.setStyle(Paint.Style.STROKE);
         p.setStrokeWidth(Math.max(3f, half * 0.10f));

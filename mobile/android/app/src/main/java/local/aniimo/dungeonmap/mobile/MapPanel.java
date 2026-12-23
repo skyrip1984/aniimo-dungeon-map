@@ -110,11 +110,12 @@ final class MapPanel extends FrameLayout {
                 path.lineTo(cx + ah * 0.7f, cy + arm - ah);
             }
 
-            paint.setColor(0xb0102630);
+            Ui.Palette p = Ui.palette(getContext());
+            paint.setColor(p.halo);
             paint.setStrokeWidth(haloWidth);
             c.drawPath(path, paint);
 
-            paint.setColor(moveMode ? Ui.GOLD : Ui.AQUA);
+            paint.setColor(moveMode ? p.gold : p.accent);
             paint.setStrokeWidth(fgWidth);
             c.drawPath(path, paint);
         }
@@ -175,18 +176,19 @@ final class MapPanel extends FrameLayout {
             float bottom = h - padV;
             float thumbY = bottom - frac() * (bottom - top);
 
-            trackPaint.setColor(0x66ffffff);
+            Ui.Palette p = Ui.palette(getContext());
+            trackPaint.setColor(p.divider);
             c.drawLine(cx, top, cx, bottom, trackPaint);
 
-            trackPaint.setColor(Ui.AQUA);
+            trackPaint.setColor(p.accent);
             c.drawLine(cx, thumbY, cx, bottom, trackPaint);
 
             thumbPaint.setStyle(Paint.Style.FILL);
-            thumbPaint.setColor(Ui.AQUA);
+            thumbPaint.setColor(p.accent);
             c.drawCircle(cx, thumbY, thumbR, thumbPaint);
             thumbPaint.setStyle(Paint.Style.STROKE);
             thumbPaint.setStrokeWidth(trackHalf);
-            thumbPaint.setColor(0xe6102630);
+            thumbPaint.setColor(p.pillBg);
             c.drawCircle(cx, thumbY, thumbR, thumbPaint);
         }
 
@@ -234,8 +236,9 @@ final class MapPanel extends FrameLayout {
     private final DungeonView map;
     private final LinearLayout topBar;
     private final LinearLayout liveStrip;
-    private final TextView liveStatusText;
-    private final Button trackBtn, extractBtn;
+    private final TextView liveStatusText, dragGrip, pickerGrip, pickerTitle;
+    private final Button trackBtn, extractBtn, recenterBtn, choose, fit, pickerBack;
+    private final LockIconView lockBtn;
     private final LinearLayout verticalZoomCol;
     private final LinearLayout opacityBar;
     private final ResizeArrowView resizeHandle;
@@ -250,6 +253,9 @@ final class MapPanel extends FrameLayout {
     private boolean updatingSlider = false;
     private boolean updatingZoom = false;
     private boolean captureActive = false;
+    private boolean lastExtractForce = false;
+    private boolean lastPlanExtracting = false;
+    private boolean lastMinimapOccluded = false;
     private Consumer<Boolean> pickingListener;
     private WindowController windowController;
     private Runnable trackToggle;
@@ -269,6 +275,7 @@ final class MapPanel extends FrameLayout {
     MapPanel(Context c, Runnable close, Runnable lockToggle) {
         super(c);
         prefs = MapRepository.prefs(c);
+        Ui.Palette p = Ui.palette(c);
         int slop = ViewConfiguration.get(c).getScaledTouchSlop();
 
         // Layer 0: Full-bleed pure transparent map viewport
@@ -280,9 +287,9 @@ final class MapPanel extends FrameLayout {
         // Layer 1: Compact floating top control pill (no dungeon name!)
         topBar = Ui.row(c);
         topBar.setPadding(Ui.dp(c, 4), 0, Ui.dp(c, 4), 0);
-        topBar.setBackground(Ui.background(c, 0xa8102630, 0x5579cabe, 17));
+        topBar.setBackground(Ui.background(c, p.pillBg, p.pillBorder, 17));
 
-        TextView dragGrip = Ui.text(c, "⋮⋮", 15, Ui.AQUA);
+        dragGrip = Ui.text(c, "⋮⋮", 15, p.accent);
         dragGrip.setGravity(Gravity.CENTER);
         dragGrip.setClickable(true);
         dragGrip.setFocusable(true);
@@ -323,7 +330,7 @@ final class MapPanel extends FrameLayout {
         });
         topBar.addView(dragGrip, new LinearLayout.LayoutParams(Ui.dp(c, 28), Ui.dp(c, 34)));
 
-        Button choose = toolText(c, "重选", "重新选择地图");
+        choose = toolText(c, "重选", "重新选择地图");
         choose.setOnClickListener(v -> showPicker());
         topBar.addView(choose);
 
@@ -346,7 +353,7 @@ final class MapPanel extends FrameLayout {
         });
         topBar.addView(trackBtn);
 
-        LockIconView lockBtn = new LockIconView(c, false);
+        lockBtn = new LockIconView(c, false);
         if (lockToggle != null) {
             lockBtn.setOnClickListener(v -> lockToggle.run());
         } else {
@@ -354,7 +361,7 @@ final class MapPanel extends FrameLayout {
         }
         topBar.addView(lockBtn, new LinearLayout.LayoutParams(Ui.dp(c, 28), Ui.dp(c, 34)));
 
-        Button fit = toolIcon(c, "⊞", "显示整张地图");
+        fit = toolIcon(c, "⊞", "显示整张地图");
         fit.setOnClickListener(v -> map.fit());
         topBar.addView(fit);
 
@@ -371,14 +378,14 @@ final class MapPanel extends FrameLayout {
         liveStrip = Ui.row(c);
         liveStrip.setGravity(Gravity.CENTER_VERTICAL);
         liveStrip.setPadding(Ui.dp(c, 8), 0, Ui.dp(c, 4), 0);
-        liveStrip.setBackground(Ui.background(c, 0x99102630, 0x443ef5b8, 12));
+        liveStrip.setBackground(Ui.background(c, p.pillBg, Ui.withAlpha(p.activeGreen, 0x66), 12));
         liveStrip.setVisibility(View.GONE);
 
-        liveStatusText = Ui.text(c, "识图中…打开大地图或进入地宫", 10, Ui.TEXT);
+        liveStatusText = Ui.text(c, "识图中…打开大地图或进入地宫", 10, p.text);
         liveStatusText.setSingleLine(true);
         liveStrip.addView(liveStatusText, new LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, -1));
 
-        Button recenterBtn = toolText(c, "◎", "回到当前人物位置并恢复跟随");
+        recenterBtn = toolText(c, "◎", "回到当前人物位置并恢复跟随");
         recenterBtn.setTextSize(14);
         recenterBtn.setOnClickListener(v -> map.recenterOnPlayer());
         liveStrip.addView(recenterBtn, new LinearLayout.LayoutParams(Ui.dp(c, 26), Ui.dp(c, 24)));
@@ -397,9 +404,9 @@ final class MapPanel extends FrameLayout {
         verticalZoomCol = Ui.column(c);
         verticalZoomCol.setGravity(Gravity.CENTER_HORIZONTAL);
         verticalZoomCol.setPadding(0, Ui.dp(c, 5), 0, Ui.dp(c, 5));
-        verticalZoomCol.setBackground(Ui.background(c, 0x77102630, 0x4479cabe, 12));
+        verticalZoomCol.setBackground(Ui.background(c, Ui.withAlpha(p.surface, 0xCC), p.pillBorder, 12));
 
-        zoomLabel = Ui.text(c, "1.0x", 9, Ui.AQUA);
+        zoomLabel = Ui.text(c, "1.0x", 9, p.accent);
         zoomLabel.setGravity(Gravity.CENTER);
         verticalZoomCol.addView(zoomLabel, new LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, Ui.dp(c, 16)));
 
@@ -420,14 +427,15 @@ final class MapPanel extends FrameLayout {
         // Layer 3: Bottom floating opacity pill
         opacityBar = Ui.row(c);
         opacityBar.setPadding(Ui.dp(c, 10), 0, Ui.dp(c, 8), 0);
-        opacityBar.setBackground(Ui.background(c, 0x90102630, 0x4479cabe, 14));
+        opacityBar.setBackground(Ui.background(c, p.pillBg, p.pillBorder, 14));
 
-        opacityLabel = Ui.text(c, "透明 80%", 10, Ui.MUTED);
+        opacityLabel = Ui.text(c, "透明 80%", 10, p.muted);
         opacityBar.addView(opacityLabel, new LinearLayout.LayoutParams(Ui.dp(c, 52), -1));
 
         opacitySlider = new SeekBar(c);
         opacitySlider.setMax(MAX_OPACITY - MIN_OPACITY);
         opacitySlider.setContentDescription("悬浮窗透明度");
+        Ui.styleSeekBar(c, opacitySlider);
         opacitySlider.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
             @Override
             public void onProgressChanged(SeekBar s, int progress, boolean fromUser) {
@@ -454,7 +462,7 @@ final class MapPanel extends FrameLayout {
 
         // Layer 4: Map picker overlay container (frosted opaque card, draggable via header)
         pickerContainer = Ui.column(c);
-        pickerContainer.setBackground(Ui.background(c, 0xf20e212b, 0xaa79cabe, 14));
+        pickerContainer.setBackground(Ui.background(c, p.pickerBg, p.pillBorder, 16));
         pickerContainer.setPadding(0, 0, 0, Ui.dp(c, 6));
         pickerContainer.setVisibility(View.GONE);
 
@@ -497,14 +505,14 @@ final class MapPanel extends FrameLayout {
                 }
             }
         });
-        TextView pickerGrip = Ui.text(c, "⋮⋮", 15, Ui.AQUA);
+        pickerGrip = Ui.text(c, "⋮⋮", 15, p.accent);
         pickerGrip.setGravity(Gravity.CENTER);
         pickerHeader.addView(pickerGrip, new LinearLayout.LayoutParams(Ui.dp(c, 24), -1));
-        TextView pickerTitle = Ui.text(c, "选择地图", 13, Ui.TEXT);
+        pickerTitle = Ui.text(c, "选择地图", 13, p.text);
         Ui.heading(pickerTitle);
         pickerTitle.setPadding(Ui.dp(c, 4), 0, 0, 0);
         pickerHeader.addView(pickerTitle, new LinearLayout.LayoutParams(0, -1, 1f));
-        Button pickerBack = toolText(c, "返回", "返回地图");
+        pickerBack = toolText(c, "返回", "返回地图");
         pickerBack.setOnClickListener(v -> showMap());
         pickerHeader.addView(pickerBack);
         pickerContainer.addView(pickerHeader, new LinearLayout.LayoutParams(-1, Ui.dp(c, 38)));
@@ -603,7 +611,7 @@ final class MapPanel extends FrameLayout {
     private Button toolText(Context c, String text, String description) {
         Button b = Ui.button(c, text);
         b.setBackgroundColor(Color.TRANSPARENT);
-        b.setTextColor(Ui.AQUA);
+        b.setTextColor(Ui.palette(c).accent);
         b.setTextSize(11);
         b.setMinHeight(Ui.dp(c, 34));
         b.setMinimumHeight(Ui.dp(c, 34));
@@ -616,7 +624,7 @@ final class MapPanel extends FrameLayout {
     private Button toolIcon(Context c, String text, String description) {
         Button b = Ui.button(c, text);
         b.setBackgroundColor(Color.TRANSPARENT);
-        b.setTextColor(Ui.AQUA);
+        b.setTextColor(Ui.palette(c).accent);
         b.setTextSize(17);
         b.setMinHeight(Ui.dp(c, 34));
         b.setMinimumHeight(Ui.dp(c, 34));
@@ -624,6 +632,39 @@ final class MapPanel extends FrameLayout {
         b.setContentDescription(description);
         b.setLayoutParams(new LinearLayout.LayoutParams(Ui.dp(c, 28), Ui.dp(c, 34)));
         return b;
+    }
+
+    void applyTheme() {
+        Context c = getContext();
+        Ui.Palette p = Ui.palette(c);
+        topBar.setBackground(Ui.background(c, p.pillBg, p.pillBorder, 17));
+        dragGrip.setTextColor(p.accent);
+        choose.setTextColor(p.accent);
+        fit.setTextColor(p.accent);
+        collapse.setTextColor(p.accent);
+        lockBtn.invalidate();
+        liveStrip.setBackground(Ui.background(c, p.pillBg, Ui.withAlpha(p.activeGreen, 0x66), 12));
+        liveStatusText.setTextColor((lastMinimapOccluded || lastPlanExtracting) ? p.gold : p.text);
+        recenterBtn.setTextColor(p.accent);
+        extractBtn.setTextColor(lastExtractForce ? p.gold : p.accent);
+        trackBtn.setTextColor(captureActive ? p.activeGreen : p.muted);
+        verticalZoomCol.setBackground(Ui.background(c, Ui.withAlpha(p.surface, 0xCC), p.pillBorder, 12));
+        zoomLabel.setTextColor(p.accent);
+        zoomSlider.invalidate();
+        opacityBar.setBackground(Ui.background(c, p.pillBg, p.pillBorder, 14));
+        opacityLabel.setTextColor(p.muted);
+        Ui.styleSeekBar(c, opacitySlider);
+        pickerContainer.setBackground(Ui.background(c, p.pickerBg, p.pillBorder, 16));
+        pickerGrip.setTextColor(p.accent);
+        pickerTitle.setTextColor(p.text);
+        pickerBack.setTextColor(p.accent);
+        resizeHandle.invalidate();
+        refreshWireButton();
+        refreshRouteButton();
+        updateVisibilityAndChrome();
+        if (picking) {
+            refreshPickerLayout();
+        }
     }
 
     void openPicker() {
@@ -695,7 +736,7 @@ final class MapPanel extends FrameLayout {
             resizeHandle.setVisibility(View.VISIBLE);
             pickerContainer.setVisibility(View.GONE);
             // Pure transparent behind map; faint thin outline only for unlocked resizing reference
-            setBackground(Ui.background(getContext(), Color.TRANSPARENT, 0x4479cabe, 12));
+            setBackground(Ui.background(getContext(), Color.TRANSPARENT, Ui.palette(getContext()).pillBorder, 12));
         }
     }
 
@@ -715,9 +756,10 @@ final class MapPanel extends FrameLayout {
 
     private void refreshWireButton() {
         if (wireBtn == null) return;
+        Ui.Palette p = Ui.palette(getContext());
         boolean wire = prefs.getBoolean("wireframe", true);
         wireBtn.setText(wire ? "线框" : "底图");
-        wireBtn.setTextColor(wire ? Ui.AQUA : Ui.MUTED);
+        wireBtn.setTextColor(wire ? p.accent : p.muted);
     }
 
     void direction(boolean left) {
@@ -742,10 +784,11 @@ final class MapPanel extends FrameLayout {
 
     private void refreshRouteButton() {
         if (routeBtn == null) return;
+        Ui.Palette p = Ui.palette(getContext());
         boolean enabled = prefs.getBoolean("route.enabled", true);
         if (!enabled) {
             routeBtn.setText("路线关");
-            routeBtn.setTextColor(Ui.MUTED);
+            routeBtn.setTextColor(p.muted);
             return;
         }
         MapRepository.RouteSet rs = MapRepository.get(getContext()).selected().routes;
@@ -756,20 +799,24 @@ final class MapPanel extends FrameLayout {
             routeBtn.setTextColor(r.color);
         } else {
             routeBtn.setText("路线");
-            routeBtn.setTextColor(Ui.AQUA);
+            routeBtn.setTextColor(p.accent);
         }
     }
 
     void onTrackingUpdated(LiveTrackingState.Snapshot s) {
+        Ui.Palette p = Ui.palette(getContext());
         captureActive = s != null && s.captureActive;
         if (trackBtn != null) {
             trackBtn.setText(captureActive ? "追踪中" : "追踪");
-            trackBtn.setTextColor(captureActive ? 0xff3ef5b8 : Ui.MUTED);
+            trackBtn.setTextColor(captureActive ? p.activeGreen : p.muted);
         }
         if (captureActive && s != null) {
+            lastMinimapOccluded = s.minimapOccluded;
+            lastExtractForce = s.forceExtract;
+            lastPlanExtracting = s.plan != null && s.plan.extracting;
             if (s.minimapOccluded) {
                 liveStatusText.setText("请移开左上角小地图");
-                liveStatusText.setTextColor(Ui.GOLD);
+                liveStatusText.setTextColor(p.gold);
             } else {
                 StringBuilder sb = new StringBuilder();
                 if (s.remainSec >= 0) {
@@ -784,12 +831,11 @@ final class MapPanel extends FrameLayout {
                     sb.append("识图中…");
                 }
                 liveStatusText.setText(sb.toString());
-                boolean ext = s.plan != null && s.plan.extracting;
-                liveStatusText.setTextColor(ext ? Ui.GOLD : Ui.TEXT);
+                liveStatusText.setTextColor(lastPlanExtracting ? p.gold : p.text);
             }
             if (extractBtn != null) {
                 extractBtn.setText(s.forceExtract ? "取消撤" : "撤离");
-                extractBtn.setTextColor(s.forceExtract ? Ui.GOLD : Ui.AQUA);
+                extractBtn.setTextColor(s.forceExtract ? p.gold : p.accent);
             }
         }
         updateVisibilityAndChrome();

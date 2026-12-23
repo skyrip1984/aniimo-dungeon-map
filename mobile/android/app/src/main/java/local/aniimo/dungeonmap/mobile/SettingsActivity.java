@@ -18,22 +18,26 @@ import android.widget.Toast;
 
 public final class SettingsActivity extends Activity {
     private SharedPreferences prefs;
+    private Ui.Palette palette;
+    private Button themeSysBtn, themeLightBtn, themeDarkBtn;
     private Button chaosBtn, nightmareBtn, routeABtn, routeBBtn, routeCBtn, trackActionBtn;
     private final LiveTrackingState.Listener trackingListener = s -> {
-        if (trackActionBtn != null) {
+        if (trackActionBtn != null && palette != null) {
             boolean on = s != null && s.captureActive;
             trackActionBtn.setText(on ? "停止实时识图与定位" : "开启实时识图与定位");
-            trackActionBtn.setTextColor(on ? 0xff3ef5b8 : Ui.AQUA);
+            trackActionBtn.setTextColor(on ? palette.activeGreen : palette.accent);
         }
     };
 
     @Override
     protected void onCreate(Bundle state) {
+        Ui.applyActivityTheme(this);
         super.onCreate(state);
         prefs = MapRepository.prefs(this);
+        palette = Ui.palette(this);
 
         LinearLayout root = Ui.column(this);
-        root.setBackgroundColor(Ui.INK);
+        root.setBackgroundColor(palette.bg);
         Ui.applyCutoutPadding(root);
         setContentView(root);
         Ui.enableFullscreen(this);
@@ -45,7 +49,7 @@ public final class SettingsActivity extends Activity {
         Button back = Ui.button(this, "← 返回");
         back.setOnClickListener(v -> finish());
         topBar.addView(back);
-        TextView heading = Ui.text(this, "伊莫摸蛋助手 · 设置", 17, Ui.TEXT);
+        TextView heading = Ui.text(this, "伊莫摸蛋助手 · 设置", 17, palette.text);
         Ui.heading(heading);
         heading.setPadding(Ui.dp(this, 12), 0, 0, 0);
         topBar.addView(heading, Ui.weight());
@@ -114,16 +118,45 @@ public final class SettingsActivity extends Activity {
         LinearLayout card = Ui.column(this);
         int p = Ui.dp(this, 14);
         card.setPadding(p, p, p, p);
-        card.setBackground(Ui.background(this, Ui.PANEL, 0x3379cabe, 12));
-        TextView heading = Ui.text(this, title, 15, Ui.AQUA);
+        card.setBackground(Ui.background(this, palette.surface, palette.border, 16));
+        TextView heading = Ui.text(this, title, 15, palette.accent);
         Ui.heading(heading);
         heading.setPadding(0, 0, 0, Ui.dp(this, 8));
         card.addView(heading);
         return card;
     }
 
+    private LinearLayout.LayoutParams segParams(boolean first) {
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, Ui.dp(this, 40), 1f);
+        if (!first) lp.leftMargin = Ui.dp(this, 6);
+        return lp;
+    }
+
+    private void styleSegment(Button btn, boolean active, int activeTextColor) {
+        btn.setTextColor(active ? activeTextColor : palette.muted);
+        btn.setBackground(Ui.background(this, active ? palette.accentContainer : palette.surfaceVariant, 0, 10));
+    }
+
     private LinearLayout buildOverlayCard() {
         LinearLayout card = cardContainer("浮窗设置");
+
+        TextView themeLabel = Ui.text(this, "外观主题", 12, palette.muted);
+        themeLabel.setPadding(0, 0, 0, Ui.dp(this, 4));
+        card.addView(themeLabel);
+        LinearLayout themeRow = Ui.row(this);
+        themeSysBtn = Ui.button(this, "跟随系统");
+        themeLightBtn = Ui.button(this, "浅色");
+        themeDarkBtn = Ui.button(this, "深色");
+        themeSysBtn.setOnClickListener(v -> applyThemeMode(Ui.THEME_SYSTEM));
+        themeLightBtn.setOnClickListener(v -> applyThemeMode(Ui.THEME_LIGHT));
+        themeDarkBtn.setOnClickListener(v -> applyThemeMode(Ui.THEME_DARK));
+        themeRow.addView(themeSysBtn, segParams(true));
+        themeRow.addView(themeLightBtn, segParams(false));
+        themeRow.addView(themeDarkBtn, segParams(false));
+        LinearLayout.LayoutParams trp = new LinearLayout.LayoutParams(-1, -2);
+        trp.bottomMargin = Ui.dp(this, 8);
+        card.addView(themeRow, trp);
+
         addSwitch(card, "放开悬浮球后自动贴边吸附", "snap", true);
         addSwitch(card, "极简线框雷达模式（减少遮挡）", "wireframe", true);
         addSwitch(card, "长按粉钻蛋瞬看地图（松手收起）", "peek_enabled", true);
@@ -170,7 +203,7 @@ public final class SettingsActivity extends Activity {
         card.addView(permission, pp);
 
         Button stopOverlay = Ui.button(this, "关闭悬浮窗");
-        stopOverlay.setTextColor(0xffff8a95);
+        stopOverlay.setTextColor(palette.danger);
         stopOverlay.setOnClickListener(v -> {
             stopService(new Intent(this, OverlayService.class));
             Toast.makeText(this, "悬浮窗已关闭", Toast.LENGTH_SHORT).show();
@@ -182,17 +215,25 @@ public final class SettingsActivity extends Activity {
 
         TextView hint = Ui.text(this,
             "• 拖动边缘悬浮球到左右边缘会自动缩进隐藏\n• 点击悬浮球可在侧边展开选图 / 地图 / 设置 / 关闭\n• 地图展开后可拖动顶部「⋮⋮」移动、拖动右下角双向箭头调大小",
-            11, Ui.MUTED);
+            11, palette.muted);
         hint.setLineSpacing(Ui.dp(this, 2), 1f);
         hint.setPadding(0, Ui.dp(this, 10), 0, 0);
         card.addView(hint);
         return card;
     }
 
+    private void applyThemeMode(String mode) {
+        String current = prefs.getString(Ui.PREF_THEME, Ui.THEME_SYSTEM);
+        if (mode.equals(current)) return;
+        prefs.edit().putString(Ui.PREF_THEME, mode).apply();
+        recreate();
+    }
+
     private LinearLayout buildTrackingCard() {
         LinearLayout card = cardContainer("实时识图与动态路线");
-        trackActionBtn = Ui.button(this, LiveTrackingState.isActive() ? "停止实时识图与定位" : "开启实时识图与定位");
-        trackActionBtn.setTextColor(LiveTrackingState.isActive() ? 0xff3ef5b8 : Ui.AQUA);
+        boolean on = LiveTrackingState.isActive();
+        trackActionBtn = Ui.button(this, on ? "停止实时识图与定位" : "开启实时识图与定位");
+        trackActionBtn.setTextColor(on ? palette.activeGreen : palette.accent);
         trackActionBtn.setOnClickListener(v -> {
             if (LiveTrackingState.isActive()) {
                 CaptureService.stop(this);
@@ -209,7 +250,7 @@ public final class SettingsActivity extends Activity {
 
         TextView note = Ui.text(this,
             "• 仅在手机本地识别画面中的大地图/小地图与左上角倒计时，不保存或上传任何截图\n• 进入地宫后打开一次大地图即可秒匹配，随后自动实时定位并计算撤离时机",
-            11, Ui.MUTED);
+            11, palette.muted);
         note.setLineSpacing(Ui.dp(this, 2), 1f);
         note.setPadding(0, Ui.dp(this, 6), 0, 0);
         card.addView(note);
@@ -219,7 +260,8 @@ public final class SettingsActivity extends Activity {
     private LinearLayout buildMarkerCard() {
         LinearLayout card = cardContainer("难度与标记开关");
 
-        TextView diffLabel = Ui.text(this, "地宫难度", 12, Ui.MUTED);
+        TextView diffLabel = Ui.text(this, "地宫难度", 12, palette.muted);
+        diffLabel.setPadding(0, 0, 0, Ui.dp(this, 4));
         card.addView(diffLabel);
         LinearLayout diffRow = Ui.row(this);
         chaosBtn = Ui.button(this, "混沌");
@@ -232,9 +274,11 @@ public final class SettingsActivity extends Activity {
             prefs.edit().putInt("difficulty", 5).apply();
             refreshButtons();
         });
-        diffRow.addView(chaosBtn, Ui.weight());
-        diffRow.addView(nightmareBtn, Ui.weight());
-        card.addView(diffRow);
+        diffRow.addView(chaosBtn, segParams(true));
+        diffRow.addView(nightmareBtn, segParams(false));
+        LinearLayout.LayoutParams drp = new LinearLayout.LayoutParams(-1, -2);
+        drp.bottomMargin = Ui.dp(this, 4);
+        card.addView(diffRow, drp);
 
         addSwitch(card, "显示路线规划", "route.enabled", true);
         LinearLayout routeRow = Ui.row(this);
@@ -253,10 +297,12 @@ public final class SettingsActivity extends Activity {
             prefs.edit().putBoolean("route.enabled", true).putInt("route.index", 2).apply();
             refreshButtons();
         });
-        routeRow.addView(routeABtn, Ui.weight());
-        routeRow.addView(routeBBtn, Ui.weight());
-        routeRow.addView(routeCBtn, Ui.weight());
-        card.addView(routeRow);
+        routeRow.addView(routeABtn, segParams(true));
+        routeRow.addView(routeBBtn, segParams(false));
+        routeRow.addView(routeCBtn, segParams(false));
+        LinearLayout.LayoutParams rrp = new LinearLayout.LayoutParams(-1, -2);
+        rrp.bottomMargin = Ui.dp(this, 4);
+        card.addView(routeRow, rrp);
 
         addSwitch(card, "显示房间模块补充点", "supplements", true);
         addSwitch(card, "显示蛋巢", "category.egg", true);
@@ -272,23 +318,29 @@ public final class SettingsActivity extends Activity {
     }
 
     private void refreshButtons() {
+        String mode = prefs.getString(Ui.PREF_THEME, Ui.THEME_SYSTEM);
+        styleSegment(themeSysBtn, Ui.THEME_SYSTEM.equals(mode), palette.accent);
+        styleSegment(themeLightBtn, Ui.THEME_LIGHT.equals(mode), palette.accent);
+        styleSegment(themeDarkBtn, Ui.THEME_DARK.equals(mode), palette.accent);
+
         int d = prefs.getInt("difficulty", 6);
-        chaosBtn.setTextColor(d == 6 ? Ui.AQUA : Ui.MUTED);
-        nightmareBtn.setTextColor(d == 5 ? Ui.AQUA : Ui.MUTED);
+        styleSegment(chaosBtn, d == 6, palette.accent);
+        styleSegment(nightmareBtn, d == 5, palette.accent);
+
         boolean routeOn = prefs.getBoolean("route.enabled", true);
         int ri = prefs.getInt("route.index", 0);
-        routeABtn.setTextColor(routeOn && ri == 0 ? 0xff4de8f5 : Ui.MUTED);
-        routeBBtn.setTextColor(routeOn && ri == 1 ? 0xfff5c95a : Ui.MUTED);
-        routeCBtn.setTextColor(routeOn && ri == 2 ? 0xffff9f5a : Ui.MUTED);
+        styleSegment(routeABtn, routeOn && ri == 0, palette.accent);
+        styleSegment(routeBBtn, routeOn && ri == 1, palette.gold);
+        styleSegment(routeCBtn, routeOn && ri == 2, 0xffe37400);
     }
 
     private void addSwitch(LinearLayout body, String text, String key, boolean fallback) {
         Switch control = new Switch(this);
         control.setText(text);
         control.setTextSize(13);
-        control.setTextColor(Ui.TEXT);
         control.setMinHeight(Ui.dp(this, 44));
         control.setChecked(prefs.getBoolean(key, fallback));
+        Ui.styleSwitch(this, control);
         control.setOnCheckedChangeListener((v, checked) -> prefs.edit().putBoolean(key, checked).apply());
         body.addView(control);
     }
@@ -299,13 +351,14 @@ public final class SettingsActivity extends Activity {
 
     private void addSliderUnit(LinearLayout body, String label, String key, int min, int max, int fallback, String unit) {
         int value = Math.max(min, Math.min(max, prefs.getInt(key, fallback)));
-        TextView text = Ui.text(this, label + " · " + value + unit, 13, Ui.MUTED);
+        TextView text = Ui.text(this, label + " · " + value + unit, 13, palette.muted);
         text.setPadding(0, Ui.dp(this, 6), 0, 0);
         body.addView(text);
         SeekBar slider = new SeekBar(this);
         slider.setMax(max - min);
         slider.setProgress(value - min);
         slider.setContentDescription(label);
+        Ui.styleSeekBar(this, slider);
         slider.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
             @Override
             public void onProgressChanged(SeekBar s, int n, boolean user) {

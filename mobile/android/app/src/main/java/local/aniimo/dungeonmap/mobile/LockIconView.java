@@ -72,7 +72,7 @@ final class LockIconView extends View {
 
         paint.setStyle(Paint.Style.STROKE);
         paint.setStrokeWidth(strokeW);
-        paint.setColor(Ui.AQUA);
+        paint.setColor(Ui.palette(getContext()).accent);
         c.drawPath(shackle, paint);
 
         // Padlock body

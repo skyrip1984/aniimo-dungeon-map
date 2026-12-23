@@ -71,6 +71,7 @@ public final class OverlayService extends Service {
     private String orientation = "portrait";
     private boolean expanded = false, locked = false, picking = false, menuOpen = false, menuOnLeft = true;
     private boolean tucked = false, tuckLeft = true, destroyed = false, receiverRegistered = false;
+    private boolean currentDark = false;
     private int lastMatchedMapId = -1;
     private ValueAnimator animation;
     private AppOpsManager appOps;
@@ -101,6 +102,10 @@ public final class OverlayService extends Service {
         if (destroyed || panel == null || key == null || key.startsWith("position.")) return;
         if (key.startsWith("panel.") && !key.equals("panel.reset")) return;
         if (key.startsWith("picker.")) return;
+        if (Ui.PREF_THEME.equals(key)) {
+            refreshOverlayTheme();
+            return;
+        }
         panel.reload();
         if ((key.equals("opacity") || key.equals("locked_opacity") || key.equals("lock_auto_dim")) && expanded) {
             params.alpha = currentExpandedAlpha();
@@ -254,7 +259,8 @@ public final class OverlayService extends Service {
         if (Build.VERSION.SDK_INT >= 30) {
             visual = visual.createWindowContext(WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY, null);
         }
-        visual = new android.view.ContextThemeWrapper(visual, R.style.AppTheme);
+        currentDark = Ui.isDark(this);
+        visual = new android.view.ContextThemeWrapper(visual, currentDark ? R.style.AppTheme_Dark : R.style.AppTheme_Light);
         wm = visual.getSystemService(WindowManager.class);
         locked = false;
 
@@ -356,7 +362,8 @@ public final class OverlayService extends Service {
         };
         menuBar.setOrientation(LinearLayout.HORIZONTAL);
         menuBar.setGravity(Gravity.CENTER_VERTICAL);
-        menuBar.setBackground(Ui.background(visual, 0xe4102630, 0x8879cabe, 23));
+        Ui.Palette initP = Ui.palette(visual);
+        menuBar.setBackground(Ui.background(visual, initP.pillBg, initP.pillBorder, 23));
         menuBar.setPadding(dp(3), dp(2), dp(3), dp(2));
         menuBar.setVisibility(View.GONE);
         root.addView(menuBar, new FrameLayout.LayoutParams(-1, -1));
@@ -566,8 +573,9 @@ public final class OverlayService extends Service {
         mapBtn.setOnClickListener(v -> expandFromMenu(false));
 
         boolean trackingOn = LiveTrackingState.isActive();
+        Ui.Palette p = Ui.palette(visual);
         Button trackMenuBtn = menuButton(trackingOn ? "追踪中" : "追踪", "开启或关闭实时识图追踪");
-        trackMenuBtn.setTextColor(trackingOn ? 0xff3ef5b8 : Ui.TEXT);
+        trackMenuBtn.setTextColor(trackingOn ? p.activeGreen : p.text);
         trackMenuBtn.setOnClickListener(v -> {
             closeMenu();
             toggleTracking();
@@ -582,7 +590,7 @@ public final class OverlayService extends Service {
         });
 
         Button closeBtn = menuButton("关闭", "关闭悬浮窗");
-        closeBtn.setTextColor(0xffff8a95);
+        closeBtn.setTextColor(p.danger);
         closeBtn.setOnClickListener(v -> stopSelf());
 
         if (onLeft) {
@@ -605,13 +613,30 @@ public final class OverlayService extends Service {
     private Button menuButton(String text, String description) {
         Button b = Ui.button(visual, text);
         b.setBackgroundColor(Color.TRANSPARENT);
-        b.setTextColor(Ui.TEXT);
+        b.setTextColor(Ui.palette(visual).text);
         b.setTextSize(12);
         b.setMinHeight(dp(42));
         b.setMinimumHeight(dp(42));
         b.setPadding(dp(8), 0, dp(8), 0);
         b.setContentDescription(description);
         return b;
+    }
+
+    private void refreshOverlayTheme() {
+        if (destroyed || visual == null) return;
+        currentDark = Ui.isDark(this);
+        visual.setTheme(currentDark ? R.style.AppTheme_Dark : R.style.AppTheme_Light);
+        Ui.Palette p = Ui.palette(visual);
+        if (menuBar != null) {
+            menuBar.setBackground(Ui.background(visual, p.pillBg, p.pillBorder, 23));
+            if (menuOpen) populateMenuBar(menuOnLeft);
+        }
+        if (panel != null) {
+            panel.applyTheme();
+        }
+        if (locked) {
+            showUnlockChip();
+        }
     }
 
     private LinearLayout.LayoutParams menuBtnParams() {
@@ -759,10 +784,11 @@ public final class OverlayService extends Service {
         container.setFocusable(true);
         container.setContentDescription("点击解除锁定，拖动可移动解锁按钮");
 
+        Ui.Palette p = Ui.palette(visual);
         LockIconView icon = new LockIconView(visual, true);
         icon.setClickable(false);
         icon.setFocusable(false);
-        icon.setBackground(Ui.background(visual, 0xcc102630, Ui.AQUA, 15));
+        icon.setBackground(Ui.background(visual, p.pillBg, p.accent, 15));
         FrameLayout.LayoutParams ip = new FrameLayout.LayoutParams(visualSize, visualSize, Gravity.CENTER);
         container.addView(icon, ip);
 
@@ -1289,6 +1315,9 @@ public final class OverlayService extends Service {
     public void onConfigurationChanged(Configuration config) {
         super.onConfigurationChanged(config);
         if (root != null) {
+            if (Ui.isDark(this) != currentDark) {
+                refreshOverlayTheme();
+            }
             main.removeCallbacks(rotateReconcile);
             main.post(rotateReconcile);
             main.postDelayed(rotateReconcile, 180);

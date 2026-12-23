@@ -23,6 +23,7 @@ public final class MainActivity extends Activity {
 
     @Override
     protected void onCreate(Bundle state) {
+        Ui.applyActivityTheme(this);
         super.onCreate(state);
         prefs = MapRepository.prefs(this);
 
@@ -50,8 +51,9 @@ public final class MainActivity extends Activity {
     }
 
     private void buildPermissionUi() {
+        Ui.Palette p = Ui.palette(this);
         LinearLayout root = Ui.column(this);
-        root.setBackgroundColor(Ui.INK);
+        root.setBackgroundColor(p.bg);
         root.setGravity(Gravity.CENTER);
         int pad = Ui.dp(this, 28);
         root.setPadding(pad, pad, pad, pad);
@@ -60,22 +62,20 @@ public final class MainActivity extends Activity {
         Ui.enableFullscreen(this);
         root.requestApplyInsets();
 
-        TextView title = Ui.text(this, "伊莫摸蛋助手", 24, Ui.TEXT);
+        TextView title = Ui.text(this, "伊莫摸蛋助手", 24, p.text);
         Ui.heading(title);
         title.setGravity(Gravity.CENTER);
         root.addView(title, new LinearLayout.LayoutParams(-1, -2));
 
         TextView desc = Ui.text(this,
             "需要开启「显示在其他应用上层」权限。\n开启后返回即可直接显示边缘悬浮球，无需停留主页面。",
-            14, Ui.MUTED);
+            14, p.muted);
         desc.setGravity(Gravity.CENTER);
         desc.setLineSpacing(Ui.dp(this, 4), 1f);
         desc.setPadding(0, Ui.dp(this, 14), 0, Ui.dp(this, 24));
         root.addView(desc, new LinearLayout.LayoutParams(-1, -2));
 
-        Button allow = Ui.button(this, "前往开启悬浮窗权限");
-        allow.setBackgroundTintList(ColorStateList.valueOf(Ui.AQUA));
-        allow.setTextColor(Ui.INK);
+        Button allow = Ui.primaryButton(this, "前往开启悬浮窗权限");
         allow.setOnClickListener(v -> openOverlaySettings());
         root.addView(allow, new LinearLayout.LayoutParams(Ui.dp(this, 220), Ui.dp(this, 48)));
     }

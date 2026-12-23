@@ -34,8 +34,9 @@ final class MapPicker extends LinearLayout {
         LinearLayout dirPanel = Ui.column(c);
         dirPanel.setGravity(landscape ? Gravity.CENTER_VERTICAL : Gravity.NO_GRAVITY);
 
+        Ui.Palette p = Ui.palette(c);
         LinearLayout headerRow = Ui.row(c);
-        TextView title = Ui.text(c, "主入口九宫格", 11, Ui.MUTED);
+        TextView title = Ui.text(c, "主入口九宫格", 11, p.muted);
         headerRow.addView(title, new LayoutParams(0, Ui.dp(c, 28), 1f));
 
         Button allBtn = Ui.button(c, "全部(" + repo.maps.size() + ")");
@@ -111,7 +112,7 @@ final class MapPicker extends LinearLayout {
             setOrientation(HORIZONTAL);
             addView(dirPanel, new LayoutParams(Ui.dp(c, 188), LayoutParams.MATCH_PARENT));
             View divider = new View(c);
-            divider.setBackgroundColor(0x3379cabe);
+            divider.setBackgroundColor(p.divider);
             LayoutParams dp = new LayoutParams(Ui.dp(c, 1), LayoutParams.MATCH_PARENT);
             dp.setMargins(Ui.dp(c, 6), Ui.dp(c, 4), Ui.dp(c, 6), Ui.dp(c, 4));
             addView(divider, dp);
@@ -120,7 +121,7 @@ final class MapPicker extends LinearLayout {
             setOrientation(VERTICAL);
             addView(dirPanel, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
             View divider = new View(c);
-            divider.setBackgroundColor(0x3379cabe);
+            divider.setBackgroundColor(p.divider);
             LayoutParams dp = new LayoutParams(LayoutParams.MATCH_PARENT, Ui.dp(c, 1));
             dp.setMargins(0, Ui.dp(c, 6), 0, Ui.dp(c, 6));
             addView(divider, dp);
@@ -132,11 +133,12 @@ final class MapPicker extends LinearLayout {
 
     private void show(int cell) {
         Context c = getContext();
+        Ui.Palette p = Ui.palette(c);
         for (Map.Entry<Integer, Button> entry : cellButtons.entrySet()) {
             boolean active = entry.getKey() == cell;
             Button b = entry.getValue();
-            b.setTextColor(active ? Ui.AQUA : Ui.TEXT);
-            b.setBackground(Ui.background(c, Ui.PANEL, active ? Ui.AQUA : 0, 8));
+            b.setTextColor(active ? p.accent : p.text);
+            b.setBackground(Ui.background(c, active ? p.accentContainer : p.surfaceVariant, active ? p.accent : 0, 8));
         }
 
         results.removeAllViews();
@@ -171,7 +173,7 @@ final class MapPicker extends LinearLayout {
                 boolean isCurrent = map.id == currentId;
                 FrameLayout card = new FrameLayout(c);
                 card.setPadding(pad, pad, pad, pad);
-                card.setBackground(Ui.background(c, Ui.PANEL, isCurrent ? Ui.AQUA : 0x3379cabe, 10));
+                card.setBackground(Ui.background(c, p.thumbBg, isCurrent ? p.accent : p.border, 12));
                 card.setContentDescription("选择" + map.label());
                 card.setFocusable(true);
                 card.setClickable(true);

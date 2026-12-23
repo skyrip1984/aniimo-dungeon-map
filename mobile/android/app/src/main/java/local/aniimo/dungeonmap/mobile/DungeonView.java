@@ -19,10 +19,12 @@ final class DungeonView extends View {
     static final float MIN_ZOOM = 1.0f;
     static final float MAX_ZOOM = 5.0f;
 
-    private static final int HALO_COLOR = 0xe8102630;
+    private static final int HALO_COLOR = 0xe816181d;
     private static final int ARROW_COLOR = 0xffffffff;
-    private static final int BADGE_FILL = 0xff17333e;
-    private static final int BADGE_TEXT = 0xffe8fbff;
+    private static final int BADGE_FILL = 0xff1e2025;
+    private static final int BADGE_TEXT = 0xfff1f3f5;
+    private static final int GOLD_COLOR = 0xfff5c04e;
+    private static final int MUTED_COLOR = 0xffb0b6be;
 
     private static final int EXIT_EDGE_COLOR = 0xff4df5b8;
     private static final int EXIT_EDGE_HALO = 0x554df5b8;
@@ -250,7 +252,7 @@ final class DungeonView extends View {
         paint.setAlpha(255);
         if (bitmap == null) {
             paint.setTextSize(dp13);
-            paint.setColor(Ui.MUTED);
+            paint.setColor(MUTED_COLOR);
             paint.setTextAlign(Paint.Align.CENTER);
             c.drawText(failed ? "地图无法加载，请重新打开 App" : "正在加载地图…", getWidth() / 2f, getHeight() / 2f, paint);
             return;
@@ -297,7 +299,7 @@ final class DungeonView extends View {
                 rect.set(x - w / 2, y - h / 2, x + w / 2, y + h / 2);
                 c.drawBitmap(icon, null, rect, paint);
             }
-            int color = p.category.equals("chest_gold") ? Ui.GOLD : 0xff9eddf2;
+            int color = p.category.equals("chest_gold") ? GOLD_COLOR : 0xff9eddf2;
             if (chest) {
                 paint.setStyle(Paint.Style.STROKE);
                 paint.setStrokeWidth(dp1);
@@ -309,14 +311,14 @@ final class DungeonView extends View {
                 paint.setStyle(Paint.Style.STROKE);
                 paint.setPathEffect(pinDash);
                 paint.setStrokeWidth(dp1 * 1.4f);
-                paint.setColor(Ui.GOLD);
+                paint.setColor(GOLD_COLOR);
                 c.drawCircle(x, y, size / 2 + dp2, paint);
                 paint.setPathEffect(null);
                 paint.setStyle(Paint.Style.FILL);
-                paint.setColor(0xe6102630);
+                paint.setColor(0xe616181d);
                 rect.set(x + dp2, y + dp2, x + dp2 + dp12, y + dp2 + dp11);
                 c.drawRoundRect(rect, dp3, dp3, paint);
-                paint.setColor(Ui.GOLD);
+                paint.setColor(GOLD_COLOR);
                 paint.setTextAlign(Paint.Align.CENTER);
                 paint.setTextSize(dp8);
                 c.drawText("随", x + dp2 + dp12 * 0.5f, y + dp2 + dp11 - dp2, paint);
@@ -331,10 +333,10 @@ final class DungeonView extends View {
                 paint.setStyle(Paint.Style.FILL);
             }
             if (chest && p.floor == 2 && (!loadedWireframe || getZoomMultiplier() >= 1.8f)) {
-                paint.setColor(Ui.INK);
+                paint.setColor(BADGE_FILL);
                 rect.set(x + dp2, y + dp3, x + dp2 + dp16, y + dp3 + dp11);
                 c.drawRoundRect(rect, dp3, dp3, paint);
-                paint.setColor(Ui.TEXT);
+                paint.setColor(BADGE_TEXT);
                 paint.setTextAlign(Paint.Align.CENTER);
                 paint.setTextSize(dp8);
                 c.drawText("2F", x + dp2 + dp8, y + dp3 + dp11 - dp2, paint);
@@ -461,7 +463,7 @@ final class DungeonView extends View {
 
             // Dark badge circle + highlighted stroke ring
             edgePaint.setStyle(Paint.Style.FILL);
-            edgePaint.setColor(0xe8102630);
+            edgePaint.setColor(HALO_COLOR);
             c.drawCircle(ex, ey, dp12, edgePaint);
             edgePaint.setStyle(Paint.Style.STROKE);
             edgePaint.setStrokeWidth(dp2);
@@ -559,7 +561,7 @@ final class DungeonView extends View {
         c.drawCircle(px, py, dp11, playerPaint);
 
         // Crisp dark outline + cyan dot
-        playerPaint.setColor(0xf0102630);
+        playerPaint.setColor(0xf016181d);
         c.drawCircle(px, py, dp5 + dp2, playerPaint);
         playerPaint.setColor(PLAYER_DOT_COLOR);
         c.drawCircle(px, py, dp5, playerPaint);
