@@ -1844,7 +1844,6 @@
     "entrance": 1,
     "exit": 1,
     "chest": 501,
-    "key_random": 3,
     "cache": 38,
     "egg": 9,
     "stellarys_boss": 4,
@@ -2356,46 +2355,6 @@
           "1": 15101302
         }
       }
-    },
-    {
-      "id": "20032:3:sandbox:91559082",
-      "category": "key_random",
-      "name": "随机钥匙口",
-      "roomId": 3,
-      "sourceId": 91559082,
-      "instanceId": 9155908203,
-      "sourceTable": "sandbox",
-      "sandboxId": 91559082,
-      "sandboxInstanceId": 9155908203,
-      "sandboxConfigType": 9,
-      "sandboxLevel": 1,
-      "graphId": 0,
-      "difficultyCandidates": [
-        5,
-        6
-      ],
-      "groupConfig": null,
-      "local": [
-        1.38,
-        0.44,
-        -2.04
-      ],
-      "world": [
-        310.62,
-        0.44,
-        -323.96
-      ],
-      "pixel": [
-        1370.2728,
-        1280.2017
-      ],
-      "provenance": "template_supplement",
-      "templateId": 91062053,
-      "status": "candidate",
-      "spawnConfirmed": false,
-      "typeId": 9001,
-      "iconKey": "Img_Map_Mark_Uderground_Key_Orange.png",
-      "sandboxName": "全局_抢蛋关卡_钥匙房入口"
     },
     {
       "id": "20032:4:entity:91178228",
@@ -12389,46 +12348,6 @@
           "1": 15101302
         }
       }
-    },
-    {
-      "id": "20032:9:sandbox:91559082",
-      "category": "key_random",
-      "name": "随机钥匙口",
-      "roomId": 9,
-      "sourceId": 91559082,
-      "instanceId": 9155908209,
-      "sourceTable": "sandbox",
-      "sandboxId": 91559082,
-      "sandboxInstanceId": 9155908209,
-      "sandboxConfigType": 9,
-      "sandboxLevel": 1,
-      "graphId": 0,
-      "difficultyCandidates": [
-        5,
-        6
-      ],
-      "groupConfig": null,
-      "local": [
-        1.38,
-        0.44,
-        -2.04
-      ],
-      "world": [
-        199.96,
-        0.44,
-        -297.38
-      ],
-      "pixel": [
-        694.2745,
-        1117.3285
-      ],
-      "provenance": "template_supplement",
-      "templateId": 91062053,
-      "status": "candidate",
-      "spawnConfirmed": false,
-      "typeId": 9001,
-      "iconKey": "Img_Map_Mark_Uderground_Key_Orange.png",
-      "sandboxName": "全局_抢蛋关卡_钥匙房入口"
     },
     {
       "id": "20032:10:entity:91081665",
@@ -26206,46 +26125,6 @@
           "1": 15101308
         }
       }
-    },
-    {
-      "id": "20032:29:sandbox:91558974",
-      "category": "key_random",
-      "name": "随机钥匙口",
-      "roomId": 29,
-      "sourceId": 91558974,
-      "instanceId": 9155897429,
-      "sourceTable": "sandbox",
-      "sandboxId": 91558974,
-      "sandboxInstanceId": 9155897429,
-      "sandboxConfigType": 9,
-      "sandboxLevel": 1,
-      "graphId": 0,
-      "difficultyCandidates": [
-        5,
-        6
-      ],
-      "groupConfig": null,
-      "local": [
-        1.13,
-        4.44,
-        -4.04
-      ],
-      "world": [
-        278.13,
-        4.44,
-        -315.04
-      ],
-      "pixel": [
-        1171.7983,
-        1225.543
-      ],
-      "provenance": "template_supplement",
-      "templateId": 91062039,
-      "status": "candidate",
-      "spawnConfirmed": false,
-      "typeId": 9001,
-      "iconKey": "Img_Map_Mark_Uderground_Key_Orange.png",
-      "sandboxName": "全局_抢蛋关卡_钥匙房入口"
     },
     {
       "id": "20032:30:entity:91065207",

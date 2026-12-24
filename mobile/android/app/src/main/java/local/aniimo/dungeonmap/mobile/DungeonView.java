@@ -209,7 +209,7 @@ final class DungeonView extends View {
     void fit() {
         if (map == null || getWidth() == 0 || getHeight() == 0) return;
         followPaused = false;
-        float[] b = map.bounds;
+        float[] b = map.viewBounds;
         fitScale = Math.max(.01f, Math.min((getWidth() - dp26) / (b[2] - b[0]), (getHeight() - dp26) / (b[3] - b[1])));
         scale = fitScale;
         tx = (getWidth() - (b[0] + b[2]) * scale) / 2;
@@ -233,7 +233,7 @@ final class DungeonView extends View {
         }
         float mapCenterX = (ow / 2f - tx) / scale;
         float mapCenterY = (oh / 2f - ty) / scale;
-        float[] b = map.bounds;
+        float[] b = map.viewBounds;
         fitScale = Math.max(.01f, Math.min((w - dp26) / (b[2] - b[0]), (h - dp26) / (b[3] - b[1])));
         scale = Math.max(fitScale * 0.8f, Math.min(fitScale * MAX_ZOOM, scale));
         tx = w / 2f - mapCenterX * scale;
@@ -392,6 +392,10 @@ final class DungeonView extends View {
             if (!(difficulty == 6 ? p.chaos : p.nightmare)
                 || (!supplements && p.supplement)
                 || !prefs.getBoolean("category." + p.category, true)) {
+                continue;
+            }
+            float[] vb = map.viewBounds;
+            if (p.x < vb[0] - 40f || p.x > vb[2] + 40f || p.y < vb[1] - 40f || p.y > vb[3] + 40f) {
                 continue;
             }
             float px = tx + p.x * scale;

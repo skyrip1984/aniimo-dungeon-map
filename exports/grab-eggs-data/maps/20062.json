@@ -2231,7 +2231,6 @@
     "egg": 11,
     "stellarys_boss": 8,
     "pot": 18,
-    "key_random": 2,
     "rock_boss": 1,
     "challenge": 1,
     "exit": 1,
@@ -16281,46 +16280,6 @@
       }
     },
     {
-      "id": "20062:14:sandbox:91559109",
-      "category": "key_random",
-      "name": "随机钥匙口",
-      "roomId": 14,
-      "sourceId": 91559109,
-      "instanceId": 9155910914,
-      "sourceTable": "sandbox",
-      "sandboxId": 91559109,
-      "sandboxInstanceId": 9155910914,
-      "sandboxConfigType": 9,
-      "sandboxLevel": 1,
-      "graphId": 0,
-      "difficultyCandidates": [
-        5,
-        6
-      ],
-      "groupConfig": null,
-      "local": [
-        -0.12,
-        12.69,
-        11.21
-      ],
-      "world": [
-        283.12,
-        12.69,
-        -170.21
-      ],
-      "pixel": [
-        1181.7464,
-        1240.9653
-      ],
-      "provenance": "scene_reference",
-      "templateId": null,
-      "status": "candidate",
-      "spawnConfirmed": false,
-      "typeId": 9001,
-      "iconKey": "Img_Map_Mark_Uderground_Key_Orange.png",
-      "sandboxName": "全局_抢蛋关卡_钥匙房入口"
-    },
-    {
       "id": "20062:15:entity:91568132",
       "category": "chest",
       "name": "金色石棺",
@@ -20909,46 +20868,6 @@
           "1": 15101302
         }
       }
-    },
-    {
-      "id": "20062:39:sandbox:91559082",
-      "category": "key_random",
-      "name": "随机钥匙口",
-      "roomId": 39,
-      "sourceId": 91559082,
-      "instanceId": 9155908239,
-      "sourceTable": "sandbox",
-      "sandboxId": 91559082,
-      "sandboxInstanceId": 9155908239,
-      "sandboxConfigType": 9,
-      "sandboxLevel": 1,
-      "graphId": 0,
-      "difficultyCandidates": [
-        5,
-        6
-      ],
-      "groupConfig": null,
-      "local": [
-        1.38,
-        0.44,
-        -2.04
-      ],
-      "world": [
-        255.96,
-        0.44,
-        -161.38
-      ],
-      "pixel": [
-        1024.2935,
-        1189.6918
-      ],
-      "provenance": "scene_reference",
-      "templateId": null,
-      "status": "candidate",
-      "spawnConfirmed": false,
-      "typeId": 9001,
-      "iconKey": "Img_Map_Mark_Uderground_Key_Orange.png",
-      "sandboxName": "全局_抢蛋关卡_钥匙房入口"
     },
     {
       "id": "20062:43:entity:91063187",

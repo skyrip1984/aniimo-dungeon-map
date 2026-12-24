@@ -71,11 +71,15 @@ public final class CaptureService extends Service {
 
     // Tracking session state (vision thread only)
     private int matchedMapId = -1;
+    private boolean mapLockedByVision = false;
     private boolean hasPosition = false;
     private float playerX = 0f, playerY = 0f, headingDeg = 0f, lastNcc = 0f;
     private int lowNccStreak = 0;
     private int candidateMiniMapId = -1;
     private int candidateMiniStreak = 0;
+    private long framesReceived = 0L;
+    private long lastDiagLogMs = 0L;
+    private String lastDiagStage = "init";
     private final Set<Integer> visitedRooms = new HashSet<>();
     private boolean keyUsed = false;
     private int lastRemainSec = -1;
@@ -96,7 +100,46 @@ public final class CaptureService extends Service {
                 }
             });
         }
+
+        @Override
+        public void onCapturedContentResize(int width, int height) {
+            if (Build.VERSION.SDK_INT >= 34 && !stopping && width > 0 && height > 0) {
+                Handler h = visionHandler;
+                if (h != null) {
+                    h.post(() -> resizeVirtualDisplayIfNeeded(width, height));
+                }
+            }
+        }
     };
+
+    private void resizeVirtualDisplayIfNeeded(int width, int height) {
+        if (stopping || virtualDisplay == null || projection == null || width <= height) return;
+        int nextW = Math.max(320, width / 2);
+        int nextH = Math.max(180, height / 2);
+        if (Math.abs(nextW - capW) < 4 && Math.abs(nextH - capH) < 4) return;
+        realW = width;
+        realH = height;
+        capW = nextW;
+        capH = nextH;
+        pixelBuf = new int[capW * capH];
+        ImageReader oldReader = imageReader;
+        try {
+            imageReader = ImageReader.newInstance(capW, capH, PixelFormat.RGBA_8888, 2);
+            imageReader.setOnImageAvailableListener(this::onImageAvailable, visionHandler);
+            virtualDisplay.resize(capW, capH, Math.max(120, getResources().getDisplayMetrics().densityDpi / 2));
+            virtualDisplay.setSurface(imageReader.getSurface());
+            android.util.Log.i("AniimoCapture", "Resized capture surface to " + capW + "x" + capH);
+        } catch (RuntimeException error) {
+            android.util.Log.w("AniimoCapture", "VirtualDisplay resize failed", error);
+        } finally {
+            if (oldReader != null && oldReader != imageReader) {
+                try {
+                    oldReader.close();
+                } catch (RuntimeException ignored) {
+                }
+            }
+        }
+    }
 
     static void start(Context ctx, int resultCode, Intent data) {
         Intent intent = new Intent(ctx, CaptureService.class)
@@ -185,6 +228,10 @@ public final class CaptureService extends Service {
             );
 
             matchedMapId = prefs.getInt("map", -1);
+            mapLockedByVision = false;
+            framesReceived = 0L;
+            lastDiagLogMs = 0L;
+            lastDiagStage = "waiting";
             LiveTrackingState.setForceReplanCallback(() -> {
                 Handler h = visionHandler;
                 if (h != null && !stopping) {
@@ -194,7 +241,7 @@ public final class CaptureService extends Service {
             LiveTrackingState.publish(new LiveTrackingState.Snapshot(
                     true, matchedMapId, false, 0f, 0f, 0f, 0f,
                     -1, -1, 0, 300000, false, false, null, null,
-                    "识图中…打开大地图或进入地宫"
+                    "等待录屏画面（请选整个屏幕）"
             ));
             Toast.makeText(this, "实时识图追踪已开启", Toast.LENGTH_SHORT).show();
         } catch (RuntimeException error) {
@@ -256,22 +303,32 @@ public final class CaptureService extends Service {
         pixelBuf = new int[capW * capH];
     }
 
+    private InputStream openGeneratedAsset(String name) throws java.io.IOException {
+        try {
+            return getAssets().open("generated/" + name);
+        } catch (java.io.IOException primary) {
+            return getAssets().open("generated/" + name + ".gz");
+        }
+    }
+
     private void ensureEnginesLoaded() {
         if (matcher != null && router != null) return;
         try {
             if (matcher == null) {
                 MapRepository repo = MapRepository.get(this);
-                try (InputStream in = getAssets().open("generated/match_grids.bin.gz")) {
+                try (InputStream in = openGeneratedAsset("match_grids.bin")) {
                     matcher = VisionMatcher.loadFromStream(in, repo.maps);
                 }
             }
             if (router == null) {
-                try (InputStream in = getAssets().open("generated/nav.json.gz")) {
+                try (InputStream in = openGeneratedAsset("nav.json")) {
                     router = DynamicRouter.loadFromStream(in);
                 }
             }
+            android.util.Log.i("AniimoCapture", "Loaded vision matcher & nav router");
         } catch (Exception error) {
             android.util.Log.e("AniimoCapture", "Failed loading vision/nav assets", error);
+            publishCurrent(false, "识图数据加载失败");
         }
     }
 
@@ -286,7 +343,7 @@ public final class CaptureService extends Service {
 
             int w = image.getWidth();
             int h = image.getHeight();
-            if (w <= h) return; // Skip portrait frames (game is landscape)
+            framesReceived++;
 
             Image.Plane plane = image.getPlanes()[0];
             ByteBuffer buf = plane.getBuffer();
@@ -309,7 +366,29 @@ public final class CaptureService extends Service {
                     pixelBuf[dst + x] = 0xff000000 | (r << 16) | (g << 8) | b;
                 }
             }
-            processFrame(pixelBuf, w, h, now);
+            // Trim uniform pure-black letterbox/pillarbox borders (common when capturing portrait-locked VirtualDisplay)
+            int x0 = 0, x1 = w - 1, y0 = 0, y1 = h - 1;
+            int sampleStep = Math.max(4, Math.min(w, h) / 48);
+            while (y0 < y1 && isBlackRow(pixelBuf, w, y0, sampleStep)) y0++;
+            while (y1 > y0 && isBlackRow(pixelBuf, w, y1, sampleStep)) y1--;
+            while (x0 < x1 && isBlackCol(pixelBuf, w, h, x0, y0, y1, sampleStep)) x0++;
+            while (x1 > x0 && isBlackCol(pixelBuf, w, h, x1, y0, y1, sampleStep)) x1--;
+            int activeW = x1 - x0 + 1;
+            int activeH = y1 - y0 + 1;
+            if (activeW <= activeH || activeH < 180) {
+                lastDiagStage = "portrait(" + activeW + "x" + activeH + ")";
+                maybeLogDiag(now);
+                publishCurrent(false, "请横屏进入游戏");
+                return;
+            }
+            int[] useBuf = pixelBuf;
+            if (x0 > 2 || y0 > 2 || x1 < w - 3 || y1 < h - 3) {
+                useBuf = new int[activeW * activeH];
+                for (int y = 0; y < activeH; y++) {
+                    System.arraycopy(pixelBuf, (y0 + y) * w + x0, useBuf, y * activeW, activeW);
+                }
+            }
+            processFrame(useBuf, activeW, activeH, now);
         } catch (RuntimeException error) {
             android.util.Log.w("AniimoCapture", "Frame processing error", error);
         } finally {
@@ -322,22 +401,70 @@ public final class CaptureService extends Service {
         }
     }
 
+    private static boolean isBlackRow(int[] argb, int w, int y, int step) {
+        int row = y * w;
+        for (int x = 0; x < w; x += step) {
+            int px = argb[row + x];
+            if (((px >> 16) & 0xff) >= 8 || ((px >> 8) & 0xff) >= 8 || (px & 0xff) >= 8) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static boolean isBlackCol(int[] argb, int w, int h, int x, int y0, int y1, int step) {
+        for (int y = y0; y <= y1; y += step) {
+            int px = argb[y * w + x];
+            if (((px >> 16) & 0xff) >= 8 || ((px >> 8) & 0xff) >= 8 || (px & 0xff) >= 8) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private void maybeLogDiag(long nowMs) {
+        if (nowMs - lastDiagLogMs >= 5000L) {
+            lastDiagLogMs = nowMs;
+            android.util.Log.i("AniimoCapture", "frames=" + framesReceived
+                    + " cap=" + capW + "x" + capH
+                    + " stage=" + lastDiagStage
+                    + " locked=" + mapLockedByVision
+                    + " map=" + matchedMapId
+                    + " ncc=" + String.format(java.util.Locale.US, "%.2f", lastNcc));
+        }
+    }
+
     private void processFrame(int[] argb, int w, int h, long nowMs) {
         ensureEnginesLoaded();
         if (matcher == null || router == null) return;
 
+        // Compute exclusion rectangle for our own expanded overlay in capture coords.
+        Rect overlayRect = LiveTrackingState.getExpandedOverlayRect();
+        int exX0 = 0, exY0 = 0, exX1 = 0, exY1 = 0;
+        if (overlayRect != null && realW > 0 && realH > 0) {
+            float sx = w / (float) realW;
+            float sy = h / (float) realH;
+            exX0 = Math.round(overlayRect.left * sx);
+            exY0 = Math.round(overlayRect.top * sy);
+            exX1 = Math.round(overlayRect.right * sx);
+            exY1 = Math.round(overlayRect.bottom * sy);
+        }
+
         // Step A: Primary — Dungeon big-map auto-matching (near-100% accuracy even under 99% fog).
-        VisionMatcher.BigMapResult bigMatch = matcher.matchBigMap(argb, w, h);
+        VisionMatcher.BigMapResult bigMatch = matcher.matchBigMap(argb, w, h, exX0, exY0, exX1, exY1);
         if (bigMatch != null) {
+            lastDiagStage = "bigmap:" + bigMatch.mapId;
+            maybeLogDiag(nowMs);
             applyMatchedMap(bigMatch.mapId, true, nowMs);
             return;
         }
 
         // Step B: Skip minimap tracking if our own expanded overlay sits over the top-left minimap.
-        Rect overlayRect = LiveTrackingState.getExpandedOverlayRect();
         if (overlayRect != null) {
             Rect miniZone = new Rect(0, 0, Math.round(realW * 0.24f), Math.round(realH * 0.32f));
             if (Rect.intersects(overlayRect, miniZone)) {
+                lastDiagStage = "occluded";
+                maybeLogDiag(nowMs);
                 publishCurrent(true, "请移开左上角小地图");
                 return;
             }
@@ -347,6 +474,11 @@ public final class CaptureService extends Service {
         VisionMatcher.MinimapAnchor anchor = matcher.locateMinimap(argb, w, h);
         if (anchor == null) {
             tickClocks(nowMs);
+            lastDiagStage = "no_minimap";
+            maybeLogDiag(nowMs);
+            publishCurrent(false, mapLockedByVision
+                    ? ("已识别地宫 " + matchedMapId + " · 等待小地图")
+                    : "识图中（已收帧）· 打开大地图或进地宫");
             return;
         }
         headingDeg = anchor.headingDeg;
@@ -380,23 +512,26 @@ public final class CaptureService extends Service {
             lastCoinGoal = hud.coinGoal;
         }
 
-        // If no map matched yet (or very low confidence), try minimap entrance fallback (2 agreeing frames).
-        if (!matcher.hasMap(matchedMapId) || (!hasPosition && candidateMiniStreak < 2)) {
+        // If map not yet locked by vision (or tracking lost for 5 frames), match from minimap entrance.
+        if (!mapLockedByVision || !matcher.hasMap(matchedMapId) || lowNccStreak >= 5) {
             VisionMatcher.MinimapMatchResult miniMatch = matcher.matchMinimapEntrance(argb, w, h, anchor.cx, anchor.cy);
             if (miniMatch != null) {
+                boolean strongSingleFrame = miniMatch.ncc >= 0.76f && miniMatch.margin >= 0.10f;
                 if (miniMatch.mapId == candidateMiniMapId) {
                     candidateMiniStreak++;
                 } else {
                     candidateMiniMapId = miniMatch.mapId;
                     candidateMiniStreak = 1;
                 }
-                if (candidateMiniStreak >= 2) {
+                if (strongSingleFrame || candidateMiniStreak >= 2) {
                     applyMatchedMap(miniMatch.mapId, false, nowMs);
                     playerX = miniMatch.mapX;
                     playerY = miniMatch.mapY;
                     hasPosition = true;
                     lastNcc = miniMatch.ncc;
                     lowNccStreak = 0;
+                    lastDiagStage = "mini_lock:" + miniMatch.mapId;
+                    maybeLogDiag(nowMs);
                     checkVisitedRooms();
                     replanAndPublish();
                     return;
@@ -404,8 +539,10 @@ public final class CaptureService extends Service {
             }
         }
 
-        if (!matcher.hasMap(matchedMapId)) {
-            publishCurrent(false, "识图中…打开大地图即可秒匹配");
+        if (!mapLockedByVision || !matcher.hasMap(matchedMapId)) {
+            lastDiagStage = "searching_map";
+            maybeLogDiag(nowMs);
+            publishCurrent(false, "识图中（已收帧）· 打开大地图即可秒匹配");
             return;
         }
 
@@ -432,11 +569,15 @@ public final class CaptureService extends Service {
             hasPosition = true;
             lastNcc = tr.ncc;
             lowNccStreak = 0;
+            lastDiagStage = "tracking:" + matchedMapId;
+            maybeLogDiag(nowMs);
             checkVisitedRooms();
             replanAndPublish();
         } else {
             lowNccStreak++;
-            publishCurrent(false, hasPosition ? "定位信号弱，重新搜索中…" : "等待进入地宫小地图…");
+            lastDiagStage = "weak_ncc";
+            maybeLogDiag(nowMs);
+            publishCurrent(false, hasPosition ? "定位信号弱，重新搜索中…" : ("已识别地宫 " + matchedMapId + " · 定位中"));
         }
     }
 
@@ -458,8 +599,10 @@ public final class CaptureService extends Service {
     }
 
     private void applyMatchedMap(int mapId, boolean fromBigMap, long nowMs) {
+        boolean newlyLocked = !mapLockedByVision;
         boolean changed = (mapId != matchedMapId);
-        if (changed) {
+        mapLockedByVision = true;
+        if (changed || newlyLocked) {
             matchedMapId = mapId;
             prefs.edit().putInt("map", mapId).apply();
             visitedRooms.clear();

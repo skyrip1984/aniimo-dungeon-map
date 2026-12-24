@@ -128,7 +128,7 @@ final class MapRepository {
     static final class Dungeon {
         final int id, width, height, entranceCell;
         final float entranceX, entranceY, exitX, exitY;
-        final float[] bounds;
+        final float[] bounds, viewBounds;
         final String image, wireImage;
         final List<Pin> pins;
         final RouteSet routes;
@@ -141,6 +141,11 @@ final class MapRepository {
             height = m.getJSONArray("size").getInt(1);
             bounds = new float[4];
             for (int i = 0; i < 4; i++) bounds[i] = (float) m.getJSONArray("bounds").getDouble(i);
+            JSONArray vb = m.optJSONArray("viewBounds");
+            viewBounds = new float[4];
+            for (int i = 0; i < 4; i++) {
+                viewBounds[i] = (vb != null && vb.length() == 4) ? (float) vb.getDouble(i) : bounds[i];
+            }
             JSONObject g = m.getJSONObject("portalGeometry");
             JSONArray a = g.getJSONArray("entrance"), b = g.getJSONArray("exit");
             entranceX = (float) a.getDouble(0);
@@ -277,7 +282,7 @@ final class MapRepository {
         int bw = b.getWidth(), bh = b.getHeight();
         float sx = bw / (float) Math.max(1, map.width);
         float sy = bh / (float) Math.max(1, map.height);
-        float b0 = map.bounds[0], b1 = map.bounds[1], b2 = map.bounds[2], b3 = map.bounds[3];
+        float b0 = map.viewBounds[0], b1 = map.viewBounds[1], b2 = map.viewBounds[2], b3 = map.viewBounds[3];
         float padX = (b2 - b0) * 0.08f;
         float padY = (b3 - b1) * 0.08f;
         int left = Math.max(0, Math.min(bw - 1, Math.floorDiv((int) Math.floor((b0 - padX) * sx), 1)));

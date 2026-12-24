@@ -15,7 +15,6 @@ import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.zip.GZIPInputStream;
 
 /**
  * Pure-Java dynamic dungeon router using primitive-array Dijkstra on the 256x256 walkable grid
@@ -166,9 +165,9 @@ final class DynamicRouter {
         this.graphs = graphs;
     }
 
-    static DynamicRouter loadFromStream(InputStream gzStream) throws Exception {
+    static DynamicRouter loadFromStream(InputStream rawStream) throws Exception {
         String jsonStr;
-        try (GZIPInputStream in = new GZIPInputStream(gzStream, 16384);
+        try (InputStream in = VisionMatcher.maybeGunzip(rawStream);
              ByteArrayOutputStream out = new ByteArrayOutputStream()) {
             byte[] buf = new byte[8192];
             int n;

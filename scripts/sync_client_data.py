@@ -192,6 +192,13 @@ def sync(archive_path):
 
         scene = root['scene_data'][map_id]
         rooms = root[f'Scene.{map_id}.scene_room_data']
+        # Only S2 dungeons have random teleported key rooms (sandBoxConfigType == 9 && sandBoxLevel == 2).
+        has_random_key_system = any(
+            sandboxes.get(sid, {}).get('sandBoxConfigType') == 9
+            and sandboxes.get(sid, {}).get('sandBoxLevel') == 2
+            for r in rooms.values()
+            for sid in r['sandboxIds'].values()
+        )
         cal = calibration(scene)
         pins, room_records = [], []
         tide_room_count = 0
@@ -334,9 +341,10 @@ def sync(archive_path):
                     pin.update(typeId=type_id, icon=cfg['icon'], iconKey=mark_icon(type_id))
                     pins.append(pin)
 
-                # NEW: S2 random key-room entrance sandboxes (configType == 9 && level == 1).
-                # level == 2 is an interior exit (钥匙房出口), NOT an entrance.
-                if config_type == 9 and level == 1 and 'position' in sandbox:
+                # Only S2 dungeons (has_random_key_system) spawn random key-room entrances
+                # (configType == 9 && level == 1, direct scene references only).
+                if (has_random_key_system and sandbox_id not in supplement
+                        and config_type == 9 and level == 1 and 'position' in sandbox):
                     pin = base_pin(sandbox_id, sandbox['position'], 'key_random', '随机钥匙口', 'sandbox')
                     pin.update(
                         typeId=9001,

@@ -4,6 +4,7 @@ import java.io.BufferedInputStream;
 import java.io.DataInputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.PushbackInputStream;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
@@ -78,12 +79,14 @@ final class VisionMatcher {
     static final class MinimapMatchResult {
         final int mapId;
         final float ncc;
+        final float margin;
         final float mapX;
         final float mapY;
 
-        MinimapMatchResult(int mapId, float ncc, float mapX, float mapY) {
+        MinimapMatchResult(int mapId, float ncc, float margin, float mapX, float mapY) {
             this.mapId = mapId;
             this.ncc = ncc;
+            this.margin = margin;
             this.mapX = mapX;
             this.mapY = mapY;
         }
@@ -125,7 +128,18 @@ final class VisionMatcher {
         }
     }
 
-    static VisionMatcher loadFromStream(InputStream gzStream, List<MapRepository.Dungeon> maps)
+    static InputStream maybeGunzip(InputStream raw) throws IOException {
+        PushbackInputStream pb = new PushbackInputStream(raw, 2);
+        byte[] hdr = new byte[2];
+        int n = pb.read(hdr, 0, 2);
+        if (n > 0) pb.unread(hdr, 0, n);
+        if (n == 2 && (hdr[0] & 0xff) == 0x1f && (hdr[1] & 0xff) == 0x8b) {
+            return new GZIPInputStream(pb, 16384);
+        }
+        return pb;
+    }
+
+    static VisionMatcher loadFromStream(InputStream rawStream, List<MapRepository.Dungeon> maps)
             throws IOException {
         Map<Integer, MapRepository.Dungeon> meta = new HashMap<>();
         for (MapRepository.Dungeon m : maps) {
@@ -133,7 +147,7 @@ final class VisionMatcher {
         }
         List<MapGrid> loaded = new ArrayList<>();
         try (DataInputStream in = new DataInputStream(
-                new BufferedInputStream(new GZIPInputStream(gzStream, 16384)))) {
+                new BufferedInputStream(maybeGunzip(rawStream), 16384))) {
             int count = in.readInt();
             int size = in.readInt();
             if (size != GRID_SIZE) {
@@ -185,12 +199,26 @@ final class VisionMatcher {
      * Rejects gameplay screens and outer-island big maps cleanly.
      */
     BigMapResult matchBigMap(int[] argb, int w, int h) {
+        return matchBigMap(argb, w, h, 0, 0, 0, 0);
+    }
+
+    /**
+     * Match a full-screen dungeon big map while excluding our own expanded overlay rectangle
+     * (in capture pixel coordinates) so the overlay never breaks std/fog/peak detection.
+     */
+    BigMapResult matchBigMap(int[] argb, int w, int h, int exX0, int exY0, int exX1, int exY1) {
         if (argb == null || w <= h || h < 180 || grids.isEmpty()) return null;
 
         int step = Math.max(1, Math.round(h / 360.0f));
         int w4 = w / step;
         int h4 = h / step;
         if (w4 < 160 || h4 < 120) return null;
+
+        boolean hasExcl = exX1 > exX0 && exY1 > exY0;
+        int ex4X0 = hasExcl ? clamp(exX0 / step, 0, w4) : 0;
+        int ex4Y0 = hasExcl ? clamp(exY0 / step, 0, h4) : 0;
+        int ex4X1 = hasExcl ? clamp((exX1 + step - 1) / step, 0, w4) : 0;
+        int ex4Y1 = hasExcl ? clamp((exY1 + step - 1) / step, 0, h4) : 0;
 
         int n4 = w4 * h4;
         byte[] rr = new byte[n4];
@@ -200,10 +228,12 @@ final class VisionMatcher {
 
         double sum = 0.0;
         double sumSq = 0.0;
+        long statCount = 0;
         for (int y4 = 0; y4 < h4; y4++) {
             int sy = Math.min(h - 1, y4 * step);
             int srcRow = sy * w;
             int dstRow = y4 * w4;
+            boolean inExclRow = hasExcl && y4 >= ex4Y0 && y4 < ex4Y1;
             for (int x4 = 0; x4 < w4; x4++) {
                 int sx = Math.min(w - 1, x4 * step);
                 int px = argb[srcRow + sx];
@@ -215,12 +245,16 @@ final class VisionMatcher {
                 gg[idx] = (byte) g;
                 bb[idx] = (byte) b;
                 lum4[idx] = 0.299f * r + 0.587f * g + 0.114f * b;
-                sum += r + g + b;
-                sumSq += r * r + g * g + b * b;
+                if (!(inExclRow && x4 >= ex4X0 && x4 < ex4X1)) {
+                    sum += r + g + b;
+                    sumSq += r * r + g * g + b * b;
+                    statCount += 3;
+                }
             }
         }
-        double mean = sum / (3.0 * n4);
-        double std = Math.sqrt(Math.max(0.0, sumSq / (3.0 * n4) - mean * mean));
+        if (statCount < 3000) return null;
+        double mean = sum / statCount;
+        double std = Math.sqrt(Math.max(0.0, sumSq / statCount - mean * mean));
         if (std >= 34.0) return null;
 
         int roiX0 = Math.round(w4 * 0.13f);
@@ -236,7 +270,9 @@ final class VisionMatcher {
 
         for (int y = roiY0; y < roiY1; y++) {
             int row = y * w4;
+            boolean inExclRow = hasExcl && y >= ex4Y0 && y < ex4Y1;
             for (int x = roiX0; x < roiX1; x++) {
+                if (inExclRow && x >= ex4X0 && x < ex4X1) continue;
                 int idx = row + x;
                 int r = rr[idx] & 0xff;
                 int g = gg[idx] & 0xff;
@@ -385,72 +421,118 @@ final class VisionMatcher {
 
     /**
      * Locate the top-left circular minimap's yellow player arrow center and heading angle.
+     *
+     * Note: The game draws a bright yellow sun/moon weather icon below the minimap at
+     * y ~= 0.239 * h. Keeping the search band in y in [0.10*h .. 0.21*h] and clustering
+     * peaks prevents the sun icon from corrupting the arrow centroid.
      */
     MinimapAnchor locateMinimap(int[] argb, int w, int h) {
         if (argb == null || w <= h || h < 180) return null;
         if (frameRgbStd(argb, w, h, Math.max(2, h / 120)) < 38.0f) return null;
 
-        int x0 = Math.round(w * 0.05f);
-        int x1 = Math.round(w * 0.22f);
-        int y0 = Math.round(h * 0.08f);
-        int y1 = Math.round(h * 0.25f);
+        int x0 = Math.round(w * 0.04f);
+        int x1 = Math.round(w * 0.23f);
+        int y0 = Math.round(h * 0.10f);
+        int y1 = Math.round(h * 0.21f);
+        int rw = x1 - x0;
+        int rh = y1 - y0;
+        if (rw < 20 || rh < 20) return null;
 
         float scaleH = h / 720.0f;
-        int minPx = Math.max(6, Math.round(18 * scaleH * scaleH));
-        int maxPx = Math.round(260 * scaleH * scaleH);
+        int minPx = Math.max(5, Math.round(10 * scaleH * scaleH));
+        int maxBlob = Math.round(260 * scaleH * scaleH);
 
-        int count = 0;
-        double sumX = 0.0;
-        double sumY = 0.0;
-        int cap = Math.max(maxPx + 1, 64);
-        int[] xs = new int[cap];
-        int[] ys = new int[cap];
+        byte[] mask = new byte[rw * rh];
+        int totalYellow = 0;
+        for (int y = 0; y < rh; y++) {
+            int srcRow = (y0 + y) * w + x0;
+            int dstRow = y * rw;
+            for (int x = 0; x < rw; x++) {
+                int px = argb[srcRow + x];
+                int r = (px >> 16) & 0xff;
+                int g = (px >> 8) & 0xff;
+                int b = px & 0xff;
+                if (r > 205 && g > 175 && b < 120 && (r - b) > 110) {
+                    mask[dstRow + x] = 1;
+                    totalYellow++;
+                }
+            }
+        }
+        if (totalYellow < minPx) return null;
 
-        for (int y = y0; y < y1; y++) {
+        int cell = Math.max(8, Math.round(16 * scaleH));
+        List<Peak> peaks = findGridPeaks(mask, rw, rh, cell, minPx, maxBlob, 6);
+        if (peaks.isEmpty()) return null;
+
+        float expCx = w * 0.124f;
+        float expCy = h * 0.156f;
+        Peak best = null;
+        float bestDist = Float.POSITIVE_INFINITY;
+        for (Peak p : peaks) {
+            float px = x0 + p.x;
+            float py = y0 + p.y;
+            float d = (float) Math.hypot(px - expCx, py - expCy);
+            if (d < bestDist) {
+                bestDist = d;
+                best = p;
+            }
+        }
+        if (best == null) return null;
+
+        float cx = x0 + best.x;
+        float cy = y0 + best.y;
+        float maxRadius = 0.025f * h;
+        float maxR2 = maxRadius * maxRadius;
+        int sx0 = clamp(Math.round(cx - maxRadius), 0, w - 1);
+        int sx1 = clamp(Math.round(cx + maxRadius), 0, w - 1);
+        int sy0 = clamp(Math.round(cy - maxRadius), 0, h - 1);
+        int sy1 = clamp(Math.round(cy + maxRadius), 0, h - 1);
+
+        double sumX = 0.0, sumY = 0.0;
+        int inCnt = 0;
+        float farD2 = -1f;
+        float tipX = cx, tipY = cy;
+        for (int y = sy0; y <= sy1; y++) {
             int row = y * w;
-            for (int x = x0; x < x1; x++) {
+            for (int x = sx0; x <= sx1; x++) {
+                float dx = x - cx, dy = y - cy;
+                if (dx * dx + dy * dy > maxR2) continue;
                 int px = argb[row + x];
                 int r = (px >> 16) & 0xff;
                 int g = (px >> 8) & 0xff;
                 int b = px & 0xff;
-                if (r > 210 && g > 180 && b < 115 && (r - b) > 115) {
-                    if (count >= maxPx) return null;
-                    xs[count] = x;
-                    ys[count] = y;
+                if (r > 205 && g > 175 && b < 120 && (r - b) > 110) {
                     sumX += x;
                     sumY += y;
-                    count++;
+                    inCnt++;
                 }
             }
         }
-        if (count < minPx) return null;
+        if (inCnt < minPx) return null;
+        cx = (float) (sumX / inCnt);
+        cy = (float) (sumY / inCnt);
 
-        float cx = (float) (sumX / count);
-        float cy = (float) (sumY / count);
-        float maxRadius = 0.025f * h;
-        float maxR2 = maxRadius * maxRadius;
-        float farD2 = -1f;
-        float tipX = cx;
-        float tipY = cy;
-        int insideCount = 0;
-
-        for (int i = 0; i < count; i++) {
-            float dx = xs[i] - cx;
-            float dy = ys[i] - cy;
-            float d2 = dx * dx + dy * dy;
-            if (d2 <= maxR2) {
-                insideCount++;
-                if (d2 > farD2) {
-                    farD2 = d2;
-                    tipX = xs[i];
-                    tipY = ys[i];
+        for (int y = sy0; y <= sy1; y++) {
+            int row = y * w;
+            for (int x = sx0; x <= sx1; x++) {
+                float dx = x - cx, dy = y - cy;
+                float d2 = dx * dx + dy * dy;
+                if (d2 > maxR2) continue;
+                int px = argb[row + x];
+                int r = (px >> 16) & 0xff;
+                int g = (px >> 8) & 0xff;
+                int b = px & 0xff;
+                if (r > 205 && g > 175 && b < 120 && (r - b) > 110) {
+                    if (d2 > farD2) {
+                        farD2 = d2;
+                        tipX = x;
+                        tipY = y;
+                    }
                 }
             }
         }
-        // Reject scattered yellow particles/effects that are not a compact player arrow.
-        if (insideCount < Math.round(count * 0.78f)) return null;
         float heading = farD2 > 1f ? (float) Math.toDegrees(Math.atan2(tipY - cy, tipX - cx)) : 0f;
-        return new MinimapAnchor(cx, cy, heading, count);
+        return new MinimapAnchor(cx, cy, heading, inCnt);
     }
 
     /**
@@ -461,35 +543,41 @@ final class VisionMatcher {
         RingSample ring = sampleMinimapRing(argb, w, h, cx, cy);
         if (ring == null) return null;
 
-        MinimapMatchResult best = null;
-        float secondNcc = -1f;
+        int bestId = -1;
+        float bestScore = -1f;
+        float bestPx = 0f, bestPy = 0f;
+        float secondScore = -1f;
         for (MapGrid mg : grids) {
             float exG = mg.entranceX / GRID_TO_MAP;
             float eyG = mg.entranceY / GRID_TO_MAP;
-            float bestNcc = -1f;
-            float bestPx = mg.entranceX;
-            float bestPy = mg.entranceY;
+            float curBest = -1f;
+            float curPx = mg.entranceX;
+            float curPy = mg.entranceY;
             for (int oy = -16; oy <= 16; oy += 2) {
                 for (int ox = -16; ox <= 16; ox += 2) {
                     float gx = exG + ox;
                     float gy = eyG + oy;
                     float ncc = evalRingNcc(mg.lum512, gx, gy, ring);
-                    if (ncc > bestNcc) {
-                        bestNcc = ncc;
-                        bestPx = gx * GRID_TO_MAP;
-                        bestPy = gy * GRID_TO_MAP;
+                    if (ncc > curBest) {
+                        curBest = ncc;
+                        curPx = gx * GRID_TO_MAP;
+                        curPy = gy * GRID_TO_MAP;
                     }
                 }
             }
-            if (best == null || bestNcc > best.ncc) {
-                if (best != null) secondNcc = best.ncc;
-                best = new MinimapMatchResult(mg.mapId, bestNcc, bestPx, bestPy);
-            } else if (bestNcc > secondNcc) {
-                secondNcc = bestNcc;
+            if (bestId < 0 || curBest > bestScore) {
+                if (bestId >= 0) secondScore = bestScore;
+                bestId = mg.mapId;
+                bestScore = curBest;
+                bestPx = curPx;
+                bestPy = curPy;
+            } else if (curBest > secondScore) {
+                secondScore = curBest;
             }
         }
-        if (best != null && best.ncc >= 0.68f && (best.ncc - secondNcc) >= 0.06f) {
-            return best;
+        float margin = bestScore - Math.max(-1f, secondScore);
+        if (bestId >= 0 && bestScore >= 0.65f && margin >= 0.05f) {
+            return new MinimapMatchResult(bestId, bestScore, margin, bestPx, bestPy);
         }
         return null;
     }

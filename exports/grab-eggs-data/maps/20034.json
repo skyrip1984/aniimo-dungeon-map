@@ -3075,8 +3075,7 @@
     "stellarys_boss": 4,
     "pot": 12,
     "entrance": 1,
-    "key_orange": 2,
-    "key_random": 1
+    "key_orange": 2
   },
   "pins": [
     {
@@ -22532,46 +22531,6 @@
           "1": 15101302
         }
       }
-    },
-    {
-      "id": "20034:53:sandbox:91559082",
-      "category": "key_random",
-      "name": "随机钥匙口",
-      "roomId": 53,
-      "sourceId": 91559082,
-      "instanceId": 9155908253,
-      "sourceTable": "sandbox",
-      "sandboxId": 91559082,
-      "sandboxInstanceId": 9155908253,
-      "sandboxConfigType": 9,
-      "sandboxLevel": 1,
-      "graphId": 0,
-      "difficultyCandidates": [
-        5,
-        6
-      ],
-      "groupConfig": null,
-      "local": [
-        1.38,
-        0.44,
-        -2.04
-      ],
-      "world": [
-        287.38,
-        0.44,
-        -220.04
-      ],
-      "pixel": [
-        1116.3596,
-        640.2619
-      ],
-      "provenance": "template_supplement",
-      "templateId": 91062053,
-      "status": "candidate",
-      "spawnConfirmed": false,
-      "typeId": 9001,
-      "iconKey": "Img_Map_Mark_Uderground_Key_Orange.png",
-      "sandboxName": "全局_抢蛋关卡_钥匙房入口"
     },
     {
       "id": "20034:61:entity:91065207",

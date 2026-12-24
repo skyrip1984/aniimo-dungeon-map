@@ -1,6 +1,6 @@
 """Stage only audited, offline map assets for the independent Android app."""
 import base64
-import gzip
+from collections import deque
 import hashlib
 import json
 import shutil
@@ -115,7 +115,7 @@ def _load_planner_routes():
 
 
 def _encode_match_grids(map_ids, target_path):
-    """Write big-endian gzipped 512x512 alpha-weighted luminance grids for vision matching."""
+    """Write big-endian 512x512 alpha-weighted luminance grids for vision matching."""
     buf = bytearray()
     buf.extend(struct.pack('>ii', len(map_ids), MATCH_GRID_SIZE))
     for mid in map_ids:
@@ -128,7 +128,7 @@ def _encode_match_grids(map_ids, target_path):
         lum_u8 = np.clip(np.round(lum), 0, 255).astype(np.uint8)
         buf.extend(struct.pack('>i', mid))
         buf.extend(lum_u8.tobytes())
-    target_path.write_bytes(gzip.compress(bytes(buf), compresslevel=9))
+    target_path.write_bytes(bytes(buf))
 
 
 def _build_nav_data(map_ids):
@@ -226,6 +226,54 @@ def _build_nav_data(map_ids):
     return nav
 
 
+def _main_component_bounds(source_path, full_bounds, portal_geo):
+    """Find compact bbox of the main connected dungeon component, excluding detached S2 key rooms."""
+    if not portal_geo:
+        return list(full_bounds)
+    im4 = Image.open(source_path).convert('RGBA').resize((512, 512), Image.Resampling.NEAREST)
+    arr = np.asarray(im4)
+    lum = (299 * arr[:, :, 0].astype(np.int32) + 587 * arr[:, :, 1].astype(np.int32)
+           + 114 * arr[:, :, 2].astype(np.int32)) // 1000
+    mask = (arr[:, :, 3] >= 120) & (lum >= 82)
+    h, w = mask.shape
+    visited = np.zeros_like(mask)
+    best_cnt = 0
+    best_box = None
+    ys, xs = np.where(mask)
+    for y0, x0 in zip(ys.tolist(), xs.tolist()):
+        if visited[y0, x0]:
+            continue
+        q = deque([(x0, y0)])
+        visited[y0, x0] = True
+        minx = maxx = x0
+        miny = maxy = y0
+        cnt = 0
+        while q:
+            x, y = q.popleft()
+            cnt += 1
+            if x < minx: minx = x
+            if x > maxx: maxx = x
+            if y < miny: miny = y
+            if y > maxy: maxy = y
+            for dx, dy in ((-1, 0), (1, 0), (0, -1), (0, 1), (-1, -1), (1, 1), (-1, 1), (1, -1)):
+                nx, ny = x + dx, y + dy
+                if 0 <= nx < w and 0 <= ny < h and mask[ny, nx] and not visited[ny, nx]:
+                    visited[ny, nx] = True
+                    q.append((nx, ny))
+        if cnt > best_cnt:
+            best_cnt = cnt
+            best_box = [minx * 4, miny * 4, (maxx + 1) * 4, (maxy + 1) * 4]
+    if best_box is None:
+        return list(full_bounds)
+    ent = portal_geo['entrance']
+    ext = portal_geo['exit']
+    for pt in (ent, ext):
+        if not (best_box[0] - 40 <= pt[0] <= best_box[2] + 40
+                and best_box[1] - 40 <= pt[1] <= best_box[3] + 40):
+            return list(full_bounds)
+    return best_box
+
+
 def _dedup_display_pins(pins):
     """Merge stacked candidate copies of the same chest (G4/G5/G6) within ~6px."""
     kept = []
@@ -280,6 +328,7 @@ def prepare():
         record['pins'] = [{key: pin[key] for key in fields if key in pin} for pin in deduped]
         records.append(record)
         src_png = ROOT / f'exports/grab-eggs-dungeons/preview/UI_Img_Map_{mid}.png'
+        record['viewBounds'] = _main_component_bounds(src_png, record['bounds'], record['portalGeometry']) if mid >= 20071 else list(record['bounds'])
         _clean_dungeon_map(src_png, OUTPUT / record['image'])
         expected.add(record['image'])
         _build_wireframe_map(src_png, OUTPUT / record['wireImage'])
@@ -294,13 +343,13 @@ def prepare():
     routes_payload = _load_planner_routes()
     (OUTPUT / 'routes.json').write_text(json.dumps(routes_payload, ensure_ascii=False, separators=(',', ':')), encoding='utf8')
     expected.add('routes.json')
-    grids_path = OUTPUT / 'match_grids.bin.gz'
+    grids_path = OUTPUT / 'match_grids.bin'
     _encode_match_grids(map_ids, grids_path)
-    expected.add('match_grids.bin.gz')
-    nav_path = OUTPUT / 'nav.json.gz'
+    expected.add('match_grids.bin')
+    nav_path = OUTPUT / 'nav.json'
     nav_payload = _build_nav_data(map_ids)
-    nav_path.write_bytes(gzip.compress(json.dumps(nav_payload, ensure_ascii=False, separators=(',', ':')).encode('utf8'), compresslevel=9))
-    expected.add('nav.json.gz')
+    nav_path.write_bytes(json.dumps(nav_payload, ensure_ascii=False, separators=(',', ':')).encode('utf8'))
+    expected.add('nav.json')
     # Reject unexpected packaged assets rather than silently shipping old desktop workers.
     actual = {p.relative_to(OUTPUT).as_posix() for p in OUTPUT.rglob('*') if p.is_file()}
     if actual != expected:
