@@ -428,11 +428,11 @@ final class VisionMatcher {
      */
     MinimapAnchor locateMinimap(int[] argb, int w, int h) {
         if (argb == null || w <= h || h < 180) return null;
-        if (frameRgbStd(argb, w, h, Math.max(2, h / 120)) < 38.0f) return null;
+        if (frameRgbStd(argb, w, h, Math.max(2, h / 120)) < 30.0f) return null;
 
         int x0 = Math.round(w * 0.04f);
-        int x1 = Math.round(w * 0.23f);
-        int y0 = Math.round(h * 0.10f);
+        int x1 = Math.round(w * 0.24f);
+        int y0 = Math.round(h * 0.08f);
         int y1 = Math.round(h * 0.21f);
         int rw = x1 - x0;
         int rh = y1 - y0;
@@ -452,7 +452,7 @@ final class VisionMatcher {
                 int r = (px >> 16) & 0xff;
                 int g = (px >> 8) & 0xff;
                 int b = px & 0xff;
-                if (r > 205 && g > 175 && b < 120 && (r - b) > 110) {
+                if (r > 180 && g > 150 && b < 130 && (r - b) > 85) {
                     mask[dstRow + x] = 1;
                     totalYellow++;
                 }
@@ -501,7 +501,7 @@ final class VisionMatcher {
                 int r = (px >> 16) & 0xff;
                 int g = (px >> 8) & 0xff;
                 int b = px & 0xff;
-                if (r > 205 && g > 175 && b < 120 && (r - b) > 110) {
+                if (r > 180 && g > 150 && b < 130 && (r - b) > 85) {
                     sumX += x;
                     sumY += y;
                     inCnt++;
@@ -522,7 +522,7 @@ final class VisionMatcher {
                 int r = (px >> 16) & 0xff;
                 int g = (px >> 8) & 0xff;
                 int b = px & 0xff;
-                if (r > 205 && g > 175 && b < 120 && (r - b) > 110) {
+                if (r > 180 && g > 150 && b < 130 && (r - b) > 85) {
                     if (d2 > farD2) {
                         farD2 = d2;
                         tipX = x;
@@ -598,8 +598,8 @@ final class VisionMatcher {
             float bestNcc = -1f;
             float bestGx = baseX;
             float bestGy = baseY;
-            for (int oy = -18; oy <= 18; oy += 2) {
-                for (int ox = -18; ox <= 18; ox += 2) {
+            for (int oy = -24; oy <= 24; oy += 2) {
+                for (int ox = -24; ox <= 24; ox += 2) {
                     float gx = clampFloat(baseX + ox, 0f, GRID_SIZE - 1f);
                     float gy = clampFloat(baseY + oy, 0f, GRID_SIZE - 1f);
                     float ncc = evalRingNcc(mg.lum512, gx, gy, ring);
@@ -627,32 +627,64 @@ final class VisionMatcher {
             return new TrackResult(bestGx * GRID_TO_MAP, bestGy * GRID_TO_MAP, bestNcc, false);
         }
 
-        // Global coarse scan across map.bounds (step 6 on 512x512 grid), refine top 3 peaks.
+        // Global coarse scan across map.bounds (step 4 on 512x512 grid), keeping top 5
+        // spatially separated peaks (>= 12 grid cells apart) so one wrong room cannot
+        // crowd out all refinement slots.
         int minGx = clamp((int) Math.floor(mg.bounds[0] / GRID_TO_MAP), 0, GRID_SIZE - 1);
         int minGy = clamp((int) Math.floor(mg.bounds[1] / GRID_TO_MAP), 0, GRID_SIZE - 1);
         int maxGx = clamp((int) Math.ceil(mg.bounds[2] / GRID_TO_MAP), 0, GRID_SIZE - 1);
         int maxGy = clamp((int) Math.ceil(mg.bounds[3] / GRID_TO_MAP), 0, GRID_SIZE - 1);
 
-        float[] topScore = {-1f, -1f, -1f};
-        float[] topX = {0f, 0f, 0f};
-        float[] topY = {0f, 0f, 0f};
+        final int peakCount = 5;
+        final float minSepSq = 12f * 12f;
+        float[] topScore = {-1f, -1f, -1f, -1f, -1f};
+        float[] topX = new float[peakCount];
+        float[] topY = new float[peakCount];
 
-        for (int gy = minGy; gy <= maxGy; gy += 6) {
+        for (int gy = minGy; gy <= maxGy; gy += 4) {
             int row = gy * GRID_SIZE;
-            for (int gx = minGx; gx <= maxGx; gx += 6) {
+            for (int gx = minGx; gx <= maxGx; gx += 4) {
                 if ((mg.lum512[row + gx] & 0xff) < 12) continue;
                 float ncc = evalRingNcc(mg.lum512, gx, gy, ring);
-                if (ncc > topScore[2]) {
-                    if (ncc > topScore[0]) {
-                        topScore[2] = topScore[1]; topX[2] = topX[1]; topY[2] = topY[1];
-                        topScore[1] = topScore[0]; topX[1] = topX[0]; topY[1] = topY[0];
-                        topScore[0] = ncc; topX[0] = gx; topY[0] = gy;
-                    } else if (ncc > topScore[1]) {
-                        topScore[2] = topScore[1]; topX[2] = topX[1]; topY[2] = topY[1];
-                        topScore[1] = ncc; topX[1] = gx; topY[1] = gy;
-                    } else {
-                        topScore[2] = ncc; topX[2] = gx; topY[2] = gy;
+                if (ncc <= 0f) continue;
+
+                int nearIdx = -1;
+                for (int k = 0; k < peakCount; k++) {
+                    if (topScore[k] >= 0f) {
+                        float dx = gx - topX[k];
+                        float dy = gy - topY[k];
+                        if (dx * dx + dy * dy < minSepSq) {
+                            nearIdx = k;
+                            break;
+                        }
                     }
+                }
+                if (nearIdx >= 0) {
+                    if (ncc > topScore[nearIdx]) {
+                        topScore[nearIdx] = ncc;
+                        topX[nearIdx] = gx;
+                        topY[nearIdx] = gy;
+                        // Bubble upward to keep topScore sorted descending.
+                        while (nearIdx > 0 && topScore[nearIdx] > topScore[nearIdx - 1]) {
+                            float ts = topScore[nearIdx - 1]; topScore[nearIdx - 1] = topScore[nearIdx]; topScore[nearIdx] = ts;
+                            float tx = topX[nearIdx - 1]; topX[nearIdx - 1] = topX[nearIdx]; topX[nearIdx] = tx;
+                            float ty = topY[nearIdx - 1]; topY[nearIdx - 1] = topY[nearIdx]; topY[nearIdx] = ty;
+                            nearIdx--;
+                        }
+                    }
+                    continue;
+                }
+                if (ncc > topScore[peakCount - 1]) {
+                    int pos = peakCount - 1;
+                    while (pos > 0 && ncc > topScore[pos - 1]) {
+                        topScore[pos] = topScore[pos - 1];
+                        topX[pos] = topX[pos - 1];
+                        topY[pos] = topY[pos - 1];
+                        pos--;
+                    }
+                    topScore[pos] = ncc;
+                    topX[pos] = gx;
+                    topY[pos] = gy;
                 }
             }
         }
@@ -660,10 +692,10 @@ final class VisionMatcher {
         float bestNcc = -1f;
         float bestGx = 0f;
         float bestGy = 0f;
-        for (int k = 0; k < 3; k++) {
+        for (int k = 0; k < peakCount; k++) {
             if (topScore[k] < 0f) continue;
-            for (int oy = -5; oy <= 5; oy++) {
-                for (int ox = -5; ox <= 5; ox++) {
+            for (int oy = -4; oy <= 4; oy++) {
+                for (int ox = -4; ox <= 4; ox++) {
                     float gx = clampFloat(topX[k] + ox, 0f, GRID_SIZE - 1f);
                     float gy = clampFloat(topY[k] + oy, 0f, GRID_SIZE - 1f);
                     float ncc = evalRingNcc(mg.lum512, gx, gy, ring);
@@ -675,7 +707,7 @@ final class VisionMatcher {
                 }
             }
         }
-        if (bestNcc >= 0.52f) {
+        if (bestNcc >= 0.48f) {
             return new TrackResult(bestGx * GRID_TO_MAP, bestGy * GRID_TO_MAP, bestNcc, true);
         }
         return null;

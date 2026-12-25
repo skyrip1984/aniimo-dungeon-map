@@ -232,4 +232,73 @@ public final class VisionMatcherTest {
         }
         assertArrayEquals(expected, gzOut);
     }
+
+    @Test
+    public void globalSearchFindsPlayerFarFromEntranceIgnoringDistractor() {
+        byte[] grid = new byte[512 * 512];
+        // Distractor symmetric room near entrance (120, 120)
+        for (int y = 100; y <= 140; y++) {
+            for (int x = 100; x <= 140; x++) {
+                if (Math.abs(y - 120) <= 6 || Math.abs(x - 120) <= 6) {
+                    grid[y * 512 + x] = (byte) 180;
+                } else {
+                    grid[y * 512 + x] = (byte) 20;
+                }
+            }
+        }
+        // Distinct L-shaped player room far away at (360, 340)
+        int trueGx = 360, trueGy = 340;
+        for (int y = trueGy - 28; y <= trueGy + 28; y++) {
+            for (int x = trueGx - 28; x <= trueGx + 28; x++) {
+                boolean hArm = (y >= trueGy - 8 && y <= trueGy + 2 && x >= trueGx - 22 && x <= trueGx + 26);
+                boolean vArm = (x >= trueGx - 22 && x <= trueGx - 6 && y >= trueGy - 24 && y <= trueGy + 24);
+                boolean alcove = (x >= trueGx + 8 && x <= trueGx + 22 && y >= trueGy + 10 && y <= trueGy + 22);
+                grid[y * 512 + x] = (byte) ((hArm || vArm || alcove) ? 200 : 15);
+            }
+        }
+        VisionMatcher.MapGrid mg = new VisionMatcher.MapGrid(
+                20080, grid, 120 * 4f, 120 * 4f, 400 * 4f, 100 * 4f, new float[]{200, 200, 1800, 1800});
+        VisionMatcher matcher = new VisionMatcher(Collections.singletonList(mg));
+
+        int w = 1584, h = 720;
+        int[] argb = new int[w * h];
+        for (int y = 0; y < h; y++) {
+            for (int x = 0; x < w; x++) {
+                argb[y * w + x] = (((x / 8) + (y / 8)) & 1) == 0 ? 0xff101820 : 0xffd0d8e0;
+            }
+        }
+        float cx = 196f, cy = 112f;
+        float scMini = h / 1477.0f;
+        float invScale = 1.0f / (scMini * 4.0f);
+        int rMax = Math.round(0.095f * h);
+        for (int dy = -rMax; dy <= rMax; dy++) {
+            for (int dx = -rMax; dx <= rMax; dx++) {
+                if (dx * dx + dy * dy > rMax * rMax) continue;
+                int sx = Math.round(cx + dx);
+                int sy = Math.round(cy + dy);
+                int gx = Math.max(0, Math.min(511, Math.round(trueGx + dx * invScale)));
+                int gy = Math.max(0, Math.min(511, Math.round(trueGy + dy * invScale)));
+                int lum = grid[gy * 512 + gx] & 0xff;
+                argb[sy * w + sx] = 0xff000000 | (lum << 16) | (lum << 8) | lum;
+            }
+        }
+        // Paint slightly dimmed arrow (195, 168, 70) as seen under faint overlay tint
+        for (int dy = -3; dy <= 3; dy++) {
+            for (int dx = -3; dx <= 3; dx++) {
+                argb[(112 + dy) * w + (196 + dx)] = 0xffc3a846;
+            }
+        }
+        VisionMatcher.MinimapAnchor anchor = matcher.locateMinimap(argb, w, h);
+        assertNotNull(anchor);
+        assertEquals(196f, anchor.cx, 2f);
+        assertEquals(112f, anchor.cy, 2f);
+
+        VisionMatcher.TrackResult tr = matcher.trackMinimap(
+                20080, argb, w, h, anchor.cx, anchor.cy, 120 * 4f, 120 * 4f, true);
+        assertNotNull(tr);
+        assertTrue(tr.global);
+        assertTrue("Expected high global NCC, got " + tr.ncc, tr.ncc > 0.75f);
+        assertEquals(trueGx * 4f, tr.mapX, 12f);
+        assertEquals(trueGy * 4f, tr.mapY, 12f);
+    }
 }

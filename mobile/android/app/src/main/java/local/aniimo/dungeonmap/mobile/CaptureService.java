@@ -80,6 +80,10 @@ public final class CaptureService extends Service {
     private long framesReceived = 0L;
     private long lastDiagLogMs = 0L;
     private String lastDiagStage = "init";
+    private String lastLoggedStage = "";
+    private boolean lastOverlayOverMini = false;
+    private boolean lastTrackGlobal = false;
+    private float lastAnchorX = -1f, lastAnchorY = -1f;
     private final Set<Integer> visitedRooms = new HashSet<>();
     private boolean keyUsed = false;
     private int lastRemainSec = -1;
@@ -423,13 +427,20 @@ public final class CaptureService extends Service {
     }
 
     private void maybeLogDiag(long nowMs) {
-        if (nowMs - lastDiagLogMs >= 5000L) {
+        boolean stageChanged = !lastDiagStage.equals(lastLoggedStage);
+        long minGap = stageChanged ? 1500L : 5000L;
+        if (nowMs - lastDiagLogMs >= minGap) {
             lastDiagLogMs = nowMs;
+            lastLoggedStage = lastDiagStage;
             android.util.Log.i("AniimoCapture", "frames=" + framesReceived
                     + " cap=" + capW + "x" + capH
                     + " stage=" + lastDiagStage
                     + " locked=" + mapLockedByVision
                     + " map=" + matchedMapId
+                    + " anchor=(" + Math.round(lastAnchorX) + "," + Math.round(lastAnchorY) + ")"
+                    + " pos=(" + Math.round(playerX) + "," + Math.round(playerY) + ")"
+                    + " global=" + lastTrackGlobal
+                    + " overMini=" + lastOverlayOverMini
                     + " ncc=" + String.format(java.util.Locale.US, "%.2f", lastNcc));
         }
     }
@@ -441,7 +452,10 @@ public final class CaptureService extends Service {
         // Compute exclusion rectangle for our own expanded overlay in capture coords.
         Rect overlayRect = LiveTrackingState.getExpandedOverlayRect();
         int exX0 = 0, exY0 = 0, exX1 = 0, exY1 = 0;
+        float cover = 0f;
         if (overlayRect != null && realW > 0 && realH > 0) {
+            cover = (Math.max(0, overlayRect.width()) * (float) Math.max(0, overlayRect.height()))
+                    / Math.max(1f, realW * (float) realH);
             float sx = w / (float) realW;
             float sy = h / (float) realH;
             exX0 = Math.round(overlayRect.left * sx);
@@ -451,36 +465,53 @@ public final class CaptureService extends Service {
         }
 
         // Step A: Primary — Dungeon big-map auto-matching (near-100% accuracy even under 99% fog).
-        VisionMatcher.BigMapResult bigMatch = matcher.matchBigMap(argb, w, h, exX0, exY0, exX1, exY1);
+        // Wide transparent overlays cover >50% of screen area; excluding them starves matchBigMap.
+        VisionMatcher.BigMapResult bigMatch;
+        if (overlayRect != null && cover <= 0.50f) {
+            bigMatch = matcher.matchBigMap(argb, w, h, exX0, exY0, exX1, exY1);
+            if (bigMatch == null) {
+                bigMatch = matcher.matchBigMap(argb, w, h);
+            }
+        } else {
+            bigMatch = matcher.matchBigMap(argb, w, h);
+        }
         if (bigMatch != null) {
             lastDiagStage = "bigmap:" + bigMatch.mapId;
+            lastTrackGlobal = false;
             maybeLogDiag(nowMs);
             applyMatchedMap(bigMatch.mapId, true, nowMs);
             return;
         }
 
-        // Step B: Skip minimap tracking if our own expanded overlay sits over the top-left minimap.
-        if (overlayRect != null) {
-            Rect miniZone = new Rect(0, 0, Math.round(realW * 0.24f), Math.round(realH * 0.32f));
-            if (Rect.intersects(overlayRect, miniZone)) {
-                lastDiagStage = "occluded";
-                maybeLogDiag(nowMs);
-                publishCurrent(true, "请移开左上角小地图");
-                return;
-            }
-        }
+        // Step B: Track whether the expanded overlay bounding box overlaps the top-left minimap.
+        // Do NOT early-return here: the floating map overlay is transparent so the minimap
+        // arrow is usually still clearly visible underneath.
+        boolean overlayOverMini = overlayRect != null
+                && Rect.intersects(overlayRect, new Rect(0, 0, Math.round(realW * 0.24f), Math.round(realH * 0.32f)));
+        lastOverlayOverMini = overlayOverMini;
 
         // Step C: Locate top-left North-Up circular minimap & player arrow heading.
         VisionMatcher.MinimapAnchor anchor = matcher.locateMinimap(argb, w, h);
         if (anchor == null) {
             tickClocks(nowMs);
-            lastDiagStage = "no_minimap";
-            maybeLogDiag(nowMs);
-            publishCurrent(false, mapLockedByVision
-                    ? ("已识别地宫 " + matchedMapId + " · 等待小地图")
-                    : "识图中（已收帧）· 打开大地图或进地宫");
+            lastAnchorX = -1f;
+            lastAnchorY = -1f;
+            lastTrackGlobal = false;
+            if (overlayOverMini) {
+                lastDiagStage = "occluded";
+                maybeLogDiag(nowMs);
+                publishCurrent(true, "请移开左上角小地图");
+            } else {
+                lastDiagStage = "no_minimap";
+                maybeLogDiag(nowMs);
+                publishCurrent(false, mapLockedByVision
+                        ? ("已识别地宫 " + matchedMapId + " · 等待小地图")
+                        : "识图中（已收帧）· 打开大地图或进地宫");
+            }
             return;
         }
+        lastAnchorX = anchor.cx;
+        lastAnchorY = anchor.cy;
         headingDeg = anchor.headingDeg;
 
         // Read HUD timer / tide / shell coins (fallback smoothly to monotonic countdown).
@@ -512,8 +543,8 @@ public final class CaptureService extends Service {
             lastCoinGoal = hud.coinGoal;
         }
 
-        // If map not yet locked by vision (or tracking lost for 5 frames), match from minimap entrance.
-        if (!mapLockedByVision || !matcher.hasMap(matchedMapId) || lowNccStreak >= 5) {
+        // If map not yet locked by vision, match from minimap entrance.
+        if (!mapLockedByVision || !matcher.hasMap(matchedMapId)) {
             VisionMatcher.MinimapMatchResult miniMatch = matcher.matchMinimapEntrance(argb, w, h, anchor.cx, anchor.cy);
             if (miniMatch != null) {
                 boolean strongSingleFrame = miniMatch.ncc >= 0.76f && miniMatch.margin >= 0.10f;
@@ -529,6 +560,7 @@ public final class CaptureService extends Service {
                     playerY = miniMatch.mapY;
                     hasPosition = true;
                     lastNcc = miniMatch.ncc;
+                    lastTrackGlobal = false;
                     lowNccStreak = 0;
                     lastDiagStage = "mini_lock:" + miniMatch.mapId;
                     maybeLogDiag(nowMs);
@@ -537,13 +569,42 @@ public final class CaptureService extends Service {
                     return;
                 }
             }
-        }
-
-        if (!mapLockedByVision || !matcher.hasMap(matchedMapId)) {
             lastDiagStage = "searching_map";
             maybeLogDiag(nowMs);
             publishCurrent(false, "识图中（已收帧）· 打开大地图即可秒匹配");
             return;
+        }
+
+        // After prolonged tracking loss (>= 12 frames), allow switching to a different dungeon
+        // ONLY on very strong minimap entrance consensus for 2 consecutive frames.
+        if (lowNccStreak >= 12) {
+            VisionMatcher.MinimapMatchResult miniMatch = matcher.matchMinimapEntrance(argb, w, h, anchor.cx, anchor.cy);
+            if (miniMatch != null && miniMatch.mapId != matchedMapId
+                    && miniMatch.ncc >= 0.78f && miniMatch.margin >= 0.12f) {
+                if (miniMatch.mapId == candidateMiniMapId) {
+                    candidateMiniStreak++;
+                } else {
+                    candidateMiniMapId = miniMatch.mapId;
+                    candidateMiniStreak = 1;
+                }
+                if (candidateMiniStreak >= 2) {
+                    applyMatchedMap(miniMatch.mapId, false, nowMs);
+                    playerX = miniMatch.mapX;
+                    playerY = miniMatch.mapY;
+                    hasPosition = true;
+                    lastNcc = miniMatch.ncc;
+                    lastTrackGlobal = false;
+                    lowNccStreak = 0;
+                    lastDiagStage = "mini_relock:" + miniMatch.mapId;
+                    maybeLogDiag(nowMs);
+                    checkVisitedRooms();
+                    replanAndPublish();
+                    return;
+                }
+            } else {
+                candidateMiniMapId = -1;
+                candidateMiniStreak = 0;
+            }
         }
 
         // Initialize position near entrance on first track frame after big-map match.
@@ -555,10 +616,33 @@ public final class CaptureService extends Service {
             }
         }
 
-        boolean doGlobal = lowNccStreak >= 3;
-        VisionMatcher.TrackResult tr = matcher.trackMinimap(
-                matchedMapId, argb, w, h, anchor.cx, anchor.cy, playerX, playerY, doGlobal);
-        if (tr != null && tr.ncc >= 0.42f) {
+        VisionMatcher.TrackResult tr = null;
+        if (!hasPosition) {
+            // Try entrance-local first; if weak (< 0.65), immediately run global search so
+            // opening the big map mid-dungeon locates the player on the very first frame.
+            tr = matcher.trackMinimap(matchedMapId, argb, w, h, anchor.cx, anchor.cy, playerX, playerY, false);
+            if (tr == null || tr.ncc < 0.65f) {
+                VisionMatcher.TrackResult gtr = matcher.trackMinimap(
+                        matchedMapId, argb, w, h, anchor.cx, anchor.cy, playerX, playerY, true);
+                if (gtr != null && (tr == null || gtr.ncc > tr.ncc)) {
+                    tr = gtr;
+                }
+            }
+        } else if (lowNccStreak >= 2) {
+            tr = matcher.trackMinimap(matchedMapId, argb, w, h, anchor.cx, anchor.cy, playerX, playerY, true);
+        } else {
+            tr = matcher.trackMinimap(matchedMapId, argb, w, h, anchor.cx, anchor.cy, playerX, playerY, false);
+            if (tr == null || tr.ncc < 0.35f) {
+                VisionMatcher.TrackResult gtr = matcher.trackMinimap(
+                        matchedMapId, argb, w, h, anchor.cx, anchor.cy, playerX, playerY, true);
+                if (gtr != null && (tr == null || gtr.ncc > tr.ncc)) {
+                    tr = gtr;
+                }
+            }
+        }
+
+        boolean accepted = tr != null && (tr.global || tr.ncc >= 0.42f);
+        if (accepted) {
             if (!hasPosition || tr.global) {
                 playerX = tr.mapX;
                 playerY = tr.mapY;
@@ -568,16 +652,24 @@ public final class CaptureService extends Service {
             }
             hasPosition = true;
             lastNcc = tr.ncc;
+            lastTrackGlobal = tr.global;
             lowNccStreak = 0;
-            lastDiagStage = "tracking:" + matchedMapId;
+            lastDiagStage = (tr.global ? "tracking_g:" : "tracking:") + matchedMapId;
             maybeLogDiag(nowMs);
             checkVisitedRooms();
             replanAndPublish();
         } else {
             lowNccStreak++;
+            float bestWeak = tr != null ? tr.ncc : 0f;
+            lastNcc = bestWeak;
+            lastTrackGlobal = tr != null && tr.global;
             lastDiagStage = "weak_ncc";
             maybeLogDiag(nowMs);
-            publishCurrent(false, hasPosition ? "定位信号弱，重新搜索中…" : ("已识别地宫 " + matchedMapId + " · 定位中"));
+            if (overlayOverMini && lowNccStreak >= 3) {
+                publishCurrent(true, "小地图可能被遮挡，请微调浮窗");
+            } else {
+                publishCurrent(false, "定位信号弱(匹配度" + Math.round(bestWeak * 100f) + "%)，搜索中…");
+            }
         }
     }
 
