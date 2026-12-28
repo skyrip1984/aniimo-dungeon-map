@@ -52,6 +52,7 @@ public final class CaptureService extends Service {
     private static final long MIN_INTERVAL_MS = 650L;
     private static final float ROOM_VISIT_RADIUS_PX = 85f;
     private static final float SMOOTH_ALPHA = 0.55f;
+    private static final int EGG_HEIST_EXIT_FRAMES = 18;
 
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private SharedPreferences prefs;
@@ -84,6 +85,11 @@ public final class CaptureService extends Service {
     private boolean lastOverlayOverMini = false;
     private boolean lastTrackGlobal = false;
     private float lastAnchorX = -1f, lastAnchorY = -1f;
+    private boolean eggHeistHudSeen = false;
+    private int eggHeistMissingStreak = 0;
+    private long lastGoodTrackMs = 0L;
+    private float pendingGlobalX = -1f, pendingGlobalY = -1f;
+    private int pendingGlobalStreak = 0;
     private final Set<Integer> visitedRooms = new HashSet<>();
     private boolean keyUsed = false;
     private int lastRemainSec = -1;
@@ -236,6 +242,13 @@ public final class CaptureService extends Service {
             framesReceived = 0L;
             lastDiagLogMs = 0L;
             lastDiagStage = "waiting";
+            lastLoggedStage = "";
+            eggHeistHudSeen = false;
+            eggHeistMissingStreak = 0;
+            lastGoodTrackMs = 0L;
+            pendingGlobalX = -1f;
+            pendingGlobalY = -1f;
+            pendingGlobalStreak = 0;
             LiveTrackingState.setForceReplanCallback(() -> {
                 Handler h = visionHandler;
                 if (h != null && !stopping) {
@@ -380,6 +393,13 @@ public final class CaptureService extends Service {
             int activeW = x1 - x0 + 1;
             int activeH = y1 - y0 + 1;
             if (activeW <= activeH || activeH < 180) {
+                if (eggHeistHudSeen) {
+                    eggHeistMissingStreak += 2;
+                    if (eggHeistMissingStreak >= EGG_HEIST_EXIT_FRAMES) {
+                        handleLeftEggHeist();
+                        return;
+                    }
+                }
                 lastDiagStage = "portrait(" + activeW + "x" + activeH + ")";
                 maybeLogDiag(now);
                 publishCurrent(false, "请横屏进入游戏");
@@ -476,11 +496,27 @@ public final class CaptureService extends Service {
             bigMatch = matcher.matchBigMap(argb, w, h);
         }
         if (bigMatch != null) {
+            eggHeistHudSeen = true;
+            eggHeistMissingStreak = 0;
             lastDiagStage = "bigmap:" + bigMatch.mapId;
             lastTrackGlobal = false;
             maybeLogDiag(nowMs);
             applyMatchedMap(bigMatch.mapId, true, nowMs);
             return;
+        }
+
+        // Step A2: Detect the 3 fixed top-right Egg Heist HUD icons (!, bag, compass).
+        // Auto-stop tracking and collapse the map after ~12s away from Egg Heist gameplay.
+        boolean inEggHeist = matcher.detectEggHeistHud(argb, w, h);
+        if (inEggHeist) {
+            eggHeistHudSeen = true;
+            eggHeistMissingStreak = 0;
+        } else if (eggHeistHudSeen || mapLockedByVision) {
+            eggHeistMissingStreak++;
+            if (eggHeistMissingStreak >= EGG_HEIST_EXIT_FRAMES) {
+                handleLeftEggHeist();
+                return;
+            }
         }
 
         // Step B: Track whether the expanded overlay bounding box overlaps the top-left minimap.
@@ -618,59 +654,149 @@ public final class CaptureService extends Service {
 
         VisionMatcher.TrackResult tr = null;
         if (!hasPosition) {
-            // Try entrance-local first; if weak (< 0.65), immediately run global search so
-            // opening the big map mid-dungeon locates the player on the very first frame.
-            tr = matcher.trackMinimap(matchedMapId, argb, w, h, anchor.cx, anchor.cy, playerX, playerY, false);
+            // Try entrance-local first; if weak (< 0.65), immediately run unbiased global search
+            // so opening the big map mid-dungeon locates the player on the very first frame.
+            tr = matcher.trackMinimap(matchedMapId, argb, w, h, anchor.cx, anchor.cy, playerX, playerY, 96f, false);
             if (tr == null || tr.ncc < 0.65f) {
                 VisionMatcher.TrackResult gtr = matcher.trackMinimap(
-                        matchedMapId, argb, w, h, anchor.cx, anchor.cy, playerX, playerY, true);
+                        matchedMapId, argb, w, h, anchor.cx, anchor.cy, -1f, -1f, 96f, true);
                 if (gtr != null && (tr == null || gtr.ncc > tr.ncc)) {
                     tr = gtr;
                 }
             }
-        } else if (lowNccStreak >= 2) {
-            tr = matcher.trackMinimap(matchedMapId, argb, w, h, anchor.cx, anchor.cy, playerX, playerY, true);
-        } else {
-            tr = matcher.trackMinimap(matchedMapId, argb, w, h, anchor.cx, anchor.cy, playerX, playerY, false);
-            if (tr == null || tr.ncc < 0.35f) {
-                VisionMatcher.TrackResult gtr = matcher.trackMinimap(
-                        matchedMapId, argb, w, h, anchor.cx, anchor.cy, playerX, playerY, true);
-                if (gtr != null && (tr == null || gtr.ncc > tr.ncc)) {
-                    tr = gtr;
-                }
-            }
-        }
-
-        boolean accepted = tr != null && (tr.global || tr.ncc >= 0.42f);
-        if (accepted) {
-            if (!hasPosition || tr.global) {
+            if (tr != null && (tr.global || tr.ncc >= 0.42f)) {
                 playerX = tr.mapX;
                 playerY = tr.mapY;
+                hasPosition = true;
+                lastGoodTrackMs = nowMs;
+                lastNcc = tr.ncc;
+                lastTrackGlobal = tr.global;
+                lowNccStreak = 0;
+                pendingGlobalStreak = 0;
+                lastDiagStage = (tr.global ? "init_g:" : "init:") + matchedMapId;
+                maybeLogDiag(nowMs);
+                checkVisitedRooms();
+                replanAndPublish();
             } else {
+                lowNccStreak++;
+                float bestWeak = tr != null ? tr.ncc : 0f;
+                lastNcc = bestWeak;
+                lastTrackGlobal = tr != null && tr.global;
+                lastDiagStage = "init_weak";
+                maybeLogDiag(nowMs);
+                publishCurrent(overlayOverMini && lowNccStreak >= 3,
+                        "已识别地宫 " + matchedMapId + " · 定位中…");
+            }
+            return;
+        }
+
+        float dtSec = lastGoodTrackMs > 0L
+                ? Math.max(0.5f, Math.min(4.0f, (nowMs - lastGoodTrackMs) / 1000f))
+                : 1.0f;
+        float maxMovePx = 42f + 52f * dtSec;
+
+        if (lowNccStreak < 5) {
+            // Stay strictly local with quadratic motion prior; hold last position on brief glitches.
+            tr = matcher.trackMinimap(matchedMapId, argb, w, h, anchor.cx, anchor.cy, playerX, playerY, maxMovePx, false);
+            boolean wallHop = false;
+            if (tr != null) {
+                float stepDist = (float) Math.hypot(tr.mapX - playerX, tr.mapY - playerY);
+                if (stepDist > 68f && dtSec < 1.8f && tr.ncc < 0.62f) {
+                    wallHop = true;
+                }
+            }
+            if (tr != null && tr.ncc >= 0.42f && !wallHop) {
                 playerX = playerX * (1f - SMOOTH_ALPHA) + tr.mapX * SMOOTH_ALPHA;
                 playerY = playerY * (1f - SMOOTH_ALPHA) + tr.mapY * SMOOTH_ALPHA;
-            }
-            hasPosition = true;
-            lastNcc = tr.ncc;
-            lastTrackGlobal = tr.global;
-            lowNccStreak = 0;
-            lastDiagStage = (tr.global ? "tracking_g:" : "tracking:") + matchedMapId;
-            maybeLogDiag(nowMs);
-            checkVisitedRooms();
-            replanAndPublish();
-        } else {
-            lowNccStreak++;
-            float bestWeak = tr != null ? tr.ncc : 0f;
-            lastNcc = bestWeak;
-            lastTrackGlobal = tr != null && tr.global;
-            lastDiagStage = "weak_ncc";
-            maybeLogDiag(nowMs);
-            if (overlayOverMini && lowNccStreak >= 3) {
-                publishCurrent(true, "小地图可能被遮挡，请微调浮窗");
+                lastGoodTrackMs = nowMs;
+                lastNcc = tr.ncc;
+                lastTrackGlobal = false;
+                lowNccStreak = 0;
+                pendingGlobalStreak = 0;
+                lastDiagStage = "tracking:" + matchedMapId;
+                maybeLogDiag(nowMs);
+                checkVisitedRooms();
+                replanAndPublish();
             } else {
-                publishCurrent(false, "定位信号弱(匹配度" + Math.round(bestWeak * 100f) + "%)，搜索中…");
+                lowNccStreak++;
+                float bestWeak = tr != null ? tr.ncc : 0f;
+                lastNcc = bestWeak;
+                lastTrackGlobal = false;
+                lastDiagStage = wallHop ? "hold_hop" : "weak_ncc";
+                maybeLogDiag(nowMs);
+                if (overlayOverMini && lowNccStreak >= 3) {
+                    publishCurrent(true, "小地图可能被遮挡，请微调浮窗");
+                } else {
+                    publishCurrent(false, "定位信号弱(匹配度" + Math.round(bestWeak * 100f) + "%)，保持当前位置");
+                }
+            }
+            return;
+        }
+
+        // Prolonged tracking loss (>= 5 frames): run global search with nearest-peak tie-breaking.
+        tr = matcher.trackMinimap(matchedMapId, argb, w, h, anchor.cx, anchor.cy, playerX, playerY, maxMovePx, true);
+        if (tr != null) {
+            float jumpDist = (float) Math.hypot(tr.mapX - playerX, tr.mapY - playerY);
+            boolean accept = false;
+            if (jumpDist <= 140f) {
+                accept = true;
+            } else if (tr.ncc >= 0.60f) {
+                if (pendingGlobalStreak > 0
+                        && Math.hypot(tr.mapX - pendingGlobalX, tr.mapY - pendingGlobalY) <= 64f) {
+                    pendingGlobalStreak++;
+                } else {
+                    pendingGlobalX = tr.mapX;
+                    pendingGlobalY = tr.mapY;
+                    pendingGlobalStreak = 1;
+                }
+                if ((pendingGlobalStreak >= 2 && tr.margin >= 0.05f)
+                        || (pendingGlobalStreak >= 3 && tr.ncc >= 0.68f)) {
+                    accept = true;
+                }
+            }
+            if (accept) {
+                playerX = tr.mapX;
+                playerY = tr.mapY;
+                lastGoodTrackMs = nowMs;
+                lastNcc = tr.ncc;
+                lastTrackGlobal = true;
+                lowNccStreak = 0;
+                pendingGlobalStreak = 0;
+                lastDiagStage = "tracking_g:" + matchedMapId;
+                maybeLogDiag(nowMs);
+                checkVisitedRooms();
+                replanAndPublish();
+                return;
             }
         }
+        lowNccStreak++;
+        float bestWeak = tr != null ? tr.ncc : 0f;
+        lastNcc = bestWeak;
+        lastTrackGlobal = tr != null;
+        lastDiagStage = "hold_global";
+        maybeLogDiag(nowMs);
+        if (overlayOverMini) {
+            publishCurrent(true, "小地图可能被遮挡，请微调浮窗");
+        } else {
+            publishCurrent(false, "防漂移保护中，确认新位置…");
+        }
+    }
+
+    private void handleLeftEggHeist() {
+        if (stopping) return;
+        stopping = true;
+        android.util.Log.i("AniimoCapture", "Left Egg Heist HUD, auto-stopping tracking and collapsing map");
+        mainHandler.post(() -> {
+            if (OverlayService.isRunning()) {
+                try {
+                    startService(new Intent(CaptureService.this, OverlayService.class)
+                            .setAction(OverlayService.COLLAPSE));
+                } catch (RuntimeException ignored) {
+                }
+            }
+            Toast.makeText(CaptureService.this, "已离开摸蛋玩法，自动停止追踪并关闭地图", Toast.LENGTH_SHORT).show();
+            stopSelf();
+        });
     }
 
     private void tickClocks(long nowMs) {
@@ -701,6 +827,10 @@ public final class CaptureService extends Service {
             keyUsed = false;
             hasPosition = false;
             lowNccStreak = 0;
+            lastGoodTrackMs = 0L;
+            pendingGlobalX = -1f;
+            pendingGlobalY = -1f;
+            pendingGlobalStreak = 0;
             candidateMiniMapId = -1;
             candidateMiniStreak = 0;
             lastPlan = null;

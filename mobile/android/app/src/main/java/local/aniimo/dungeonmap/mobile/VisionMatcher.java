@@ -97,13 +97,54 @@ final class VisionMatcher {
         final float mapY;
         final float ncc;
         final boolean global;
+        final float margin;
 
         TrackResult(float mapX, float mapY, float ncc, boolean global) {
+            this(mapX, mapY, ncc, global, 0f);
+        }
+
+        TrackResult(float mapX, float mapY, float ncc, boolean global, float margin) {
             this.mapX = mapX;
             this.mapY = mapY;
             this.ncc = ncc;
             this.global = global;
+            this.margin = margin;
         }
+    }
+
+    // 16x16 quantized (0..15) white-ness templates for the 3 top-right Egg Heist HUD icons (!, bag, compass).
+    private static final String[] EGG_HUD_TMPL_HEX = {
+        "111111111111111121111113642111211111113aed5322212111128c9da73112211127e828c8621111126ee629e882211125dfe53dfa9411114cffe45efd872113bfffd48eee982129ffffe7ceeeb8514dffffdaeeeed7723aefeea5deeed993137acddcdedddaa5111234679bcdcbc411111111223457411111111111111111",
+        "1111111112222111111111224752221111111225cca697221111258cfdceda6211127656bffe8782112669ca5dffbb7211387efe6dffed4212997ffb6efeea2215ec5aa6afece72227eea67beeabea2227effeeeeb9eea2226eedeeee8bed72223ad87bde8bdb4122236899bd7ab521222112367633322222211212212212222",
+        "22111111112222112222222344224311222236bdda79b3121224ada89ade8212223ac649dffc7822228d55aeffe8ad4223c94a5bffc4ce7225e78caaee72be8226e9b644ba33ce7225ca836a9426ee61238969a5225ceb31229ba75348ced62124968cdcdeec721122227cdeeda5222122222355542222212222221111122222"
+    };
+    private static final float[] EGG_HUD_FROM_RIGHT_H = {0.3226f, 0.2406f, 0.1590f};
+    private static final float EGG_HUD_CY_H = 0.0559f;
+    private static final float EGG_HUD_HALF_H = 0.0285f;
+    private static final float[][] EGG_HUD_TMPL_NORM = buildEggHudTemplates();
+
+    private static float[][] buildEggHudTemplates() {
+        float[][] out = new float[EGG_HUD_TMPL_HEX.length][256];
+        for (int t = 0; t < EGG_HUD_TMPL_HEX.length; t++) {
+            String hex = EGG_HUD_TMPL_HEX[t];
+            double sum = 0.0;
+            for (int i = 0; i < 256; i++) {
+                float v = Character.digit(hex.charAt(i), 16) / 15.0f;
+                out[t][i] = v;
+                sum += v;
+            }
+            float mean = (float) (sum / 256.0);
+            double sq = 0.0;
+            for (int i = 0; i < 256; i++) {
+                out[t][i] -= mean;
+                sq += out[t][i] * out[t][i];
+            }
+            float invNorm = sq > 1e-6 ? (float) (1.0 / Math.sqrt(sq)) : 0f;
+            for (int i = 0; i < 256; i++) {
+                out[t][i] *= invNorm;
+            }
+        }
+        return out;
     }
 
     private static final class Peak {
@@ -583,10 +624,87 @@ final class VisionMatcher {
     }
 
     /**
+     * Score the 3 fixed top-right Egg Heist HUD icons (!, bag, compass).
+     * Returns NCC scores in [-1..1] for each icon, or null on non-landscape/tiny frames.
+     */
+    float[] scoreEggHeistHud(int[] argb, int w, int h) {
+        if (argb == null || w <= h || h < 180) return null;
+        float[] scores = {-1f, -1f, -1f};
+        float[] sample = new float[256];
+        float[] dxOff = {-0.008f * h, 0f, 0.008f * h};
+        float[] dyOff = {-0.006f * h, 0f, 0.006f * h};
+        float cyBase = EGG_HUD_CY_H * h;
+        float half = EGG_HUD_HALF_H * h;
+        float step = (half * 2f) / 16f;
+
+        for (int t = 0; t < 3; t++) {
+            float cxBase = w - EGG_HUD_FROM_RIGHT_H[t] * h;
+            float[] tmpl = EGG_HUD_TMPL_NORM[t];
+            float best = -1f;
+            for (float dy : dyOff) {
+                float y0 = cyBase + dy - half + step * 0.5f;
+                for (float dx : dxOff) {
+                    float x0 = cxBase + dx - half + step * 0.5f;
+                    double sum = 0.0;
+                    for (int gy = 0; gy < 16; gy++) {
+                        int sy = clamp(Math.round(y0 + gy * step), 0, h - 1);
+                        int row = sy * w;
+                        int dRow = gy * 16;
+                        for (int gx = 0; gx < 16; gx++) {
+                            int sx = clamp(Math.round(x0 + gx * step), 0, w - 1);
+                            int px = argb[row + sx];
+                            int r = (px >> 16) & 0xff;
+                            int g = (px >> 8) & 0xff;
+                            int b = px & 0xff;
+                            int mn = Math.min(r, Math.min(g, b));
+                            int mx = Math.max(r, Math.max(g, b));
+                            float wh = Math.max(0f, mn - 1.5f * (mx - mn));
+                            sample[dRow + gx] = wh;
+                            sum += wh;
+                        }
+                    }
+                    float mean = (float) (sum / 256.0);
+                    double sq = 0.0;
+                    double dot = 0.0;
+                    for (int i = 0; i < 256; i++) {
+                        float c = sample[i] - mean;
+                        sq += c * c;
+                        dot += c * tmpl[i];
+                    }
+                    float ncc = sq > 1e-3 ? (float) (dot / Math.sqrt(sq)) : -1f;
+                    if (ncc > best) best = ncc;
+                }
+            }
+            scores[t] = best;
+        }
+        return scores;
+    }
+
+    boolean detectEggHeistHud(int[] argb, int w, int h) {
+        float[] s = scoreEggHeistHud(argb, w, h);
+        if (s == null) return false;
+        int hits = 0;
+        for (int i = 0; i < 3; i++) {
+            if (s[i] >= 0.62f) hits++;
+        }
+        float avg = (s[0] + s[1] + s[2]) / 3f;
+        return hits >= 2 && avg >= 0.58f;
+    }
+
+    /**
      * Track player position inside a known dungeon from the fixed North-Up top-left minimap.
      */
     TrackResult trackMinimap(int mapId, int[] argb, int w, int h, float cx, float cy,
                              float lastMapX, float lastMapY, boolean globalSearch) {
+        return trackMinimap(mapId, argb, w, h, cx, cy, lastMapX, lastMapY, 96f, globalSearch);
+    }
+
+    /**
+     * Track player position with motion-prior radius (local) and identical-room nearest-peak
+     * tie-breaking (global).
+     */
+    TrackResult trackMinimap(int mapId, int[] argb, int w, int h, float cx, float cy,
+                             float lastMapX, float lastMapY, float maxMovePx, boolean globalSearch) {
         MapGrid mg = byId.get(mapId);
         if (mg == null) return null;
         RingSample ring = sampleMinimapRing(argb, w, h, cx, cy);
@@ -595,16 +713,24 @@ final class VisionMatcher {
         if (!globalSearch) {
             float baseX = lastMapX / GRID_TO_MAP;
             float baseY = lastMapY / GRID_TO_MAP;
-            float bestNcc = -1f;
+            int radG = clamp(Math.round(maxMovePx / GRID_TO_MAP), 10, 32);
+            float bestPen = -9f;
+            float bestRawNcc = -1f;
             float bestGx = baseX;
             float bestGy = baseY;
-            for (int oy = -24; oy <= 24; oy += 2) {
-                for (int ox = -24; ox <= 24; ox += 2) {
+            for (int oy = -radG; oy <= radG; oy += 2) {
+                for (int ox = -radG; ox <= radG; ox += 2) {
                     float gx = clampFloat(baseX + ox, 0f, GRID_SIZE - 1f);
                     float gy = clampFloat(baseY + oy, 0f, GRID_SIZE - 1f);
+                    int ig = clamp(Math.round(gy), 0, GRID_SIZE - 1);
+                    int jg = clamp(Math.round(gx), 0, GRID_SIZE - 1);
+                    if ((mg.lum512[ig * GRID_SIZE + jg] & 0xff) < 24) continue;
                     float ncc = evalRingNcc(mg.lum512, gx, gy, ring);
-                    if (ncc > bestNcc) {
-                        bestNcc = ncc;
+                    float dNorm = (float) Math.hypot(gx - baseX, gy - baseY) / Math.max(1f, radG);
+                    float pen = ncc - 0.10f * dNorm * dNorm;
+                    if (pen > bestPen) {
+                        bestPen = pen;
+                        bestRawNcc = ncc;
                         bestGx = gx;
                         bestGy = gy;
                     }
@@ -616,15 +742,22 @@ final class VisionMatcher {
                 for (int ox = -2; ox <= 2; ox++) {
                     float gx = clampFloat(rx + ox, 0f, GRID_SIZE - 1f);
                     float gy = clampFloat(ry + oy, 0f, GRID_SIZE - 1f);
+                    int ig = clamp(Math.round(gy), 0, GRID_SIZE - 1);
+                    int jg = clamp(Math.round(gx), 0, GRID_SIZE - 1);
+                    if ((mg.lum512[ig * GRID_SIZE + jg] & 0xff) < 24) continue;
                     float ncc = evalRingNcc(mg.lum512, gx, gy, ring);
-                    if (ncc > bestNcc) {
-                        bestNcc = ncc;
+                    float dNorm = (float) Math.hypot(gx - baseX, gy - baseY) / Math.max(1f, radG);
+                    float pen = ncc - 0.10f * dNorm * dNorm;
+                    if (pen > bestPen) {
+                        bestPen = pen;
+                        bestRawNcc = ncc;
                         bestGx = gx;
                         bestGy = gy;
                     }
                 }
             }
-            return new TrackResult(bestGx * GRID_TO_MAP, bestGy * GRID_TO_MAP, bestNcc, false);
+            if (bestRawNcc <= -1f) return null;
+            return new TrackResult(bestGx * GRID_TO_MAP, bestGy * GRID_TO_MAP, bestRawNcc, false, 0f);
         }
 
         // Global coarse scan across map.bounds (step 4 on 512x512 grid), keeping top 5
@@ -644,7 +777,7 @@ final class VisionMatcher {
         for (int gy = minGy; gy <= maxGy; gy += 4) {
             int row = gy * GRID_SIZE;
             for (int gx = minGx; gx <= maxGx; gx += 4) {
-                if ((mg.lum512[row + gx] & 0xff) < 12) continue;
+                if ((mg.lum512[row + gx] & 0xff) < 24) continue;
                 float ncc = evalRingNcc(mg.lum512, gx, gy, ring);
                 if (ncc <= 0f) continue;
 
@@ -664,7 +797,6 @@ final class VisionMatcher {
                         topScore[nearIdx] = ncc;
                         topX[nearIdx] = gx;
                         topY[nearIdx] = gy;
-                        // Bubble upward to keep topScore sorted descending.
                         while (nearIdx > 0 && topScore[nearIdx] > topScore[nearIdx - 1]) {
                             float ts = topScore[nearIdx - 1]; topScore[nearIdx - 1] = topScore[nearIdx]; topScore[nearIdx] = ts;
                             float tx = topX[nearIdx - 1]; topX[nearIdx - 1] = topX[nearIdx]; topX[nearIdx] = tx;
@@ -689,28 +821,71 @@ final class VisionMatcher {
             }
         }
 
-        float bestNcc = -1f;
-        float bestGx = 0f;
-        float bestGy = 0f;
+        float[] refX = new float[peakCount];
+        float[] refY = new float[peakCount];
+        float[] refNcc = {-1f, -1f, -1f, -1f, -1f};
+        int top1Idx = -1;
+        float top1Ncc = -1f;
         for (int k = 0; k < peakCount; k++) {
             if (topScore[k] < 0f) continue;
+            float pBest = -1f;
+            float pGx = topX[k];
+            float pGy = topY[k];
             for (int oy = -4; oy <= 4; oy++) {
                 for (int ox = -4; ox <= 4; ox++) {
                     float gx = clampFloat(topX[k] + ox, 0f, GRID_SIZE - 1f);
                     float gy = clampFloat(topY[k] + oy, 0f, GRID_SIZE - 1f);
+                    int ig = clamp(Math.round(gy), 0, GRID_SIZE - 1);
+                    int jg = clamp(Math.round(gx), 0, GRID_SIZE - 1);
+                    if ((mg.lum512[ig * GRID_SIZE + jg] & 0xff) < 24) continue;
                     float ncc = evalRingNcc(mg.lum512, gx, gy, ring);
-                    if (ncc > bestNcc) {
-                        bestNcc = ncc;
-                        bestGx = gx;
-                        bestGy = gy;
+                    if (ncc > pBest) {
+                        pBest = ncc;
+                        pGx = gx;
+                        pGy = gy;
+                    }
+                }
+            }
+            refX[k] = pGx;
+            refY[k] = pGy;
+            refNcc[k] = pBest;
+            if (pBest > top1Ncc) {
+                top1Ncc = pBest;
+                top1Idx = k;
+            }
+        }
+        if (top1Idx < 0 || top1Ncc < 0.48f) return null;
+
+        float top2Ncc = -1f;
+        for (int k = 0; k < peakCount; k++) {
+            if (k == top1Idx || refNcc[k] < 0f) continue;
+            float dx = refX[k] - refX[top1Idx];
+            float dy = refY[k] - refY[top1Idx];
+            if (dx * dx + dy * dy >= 10f * 10f && refNcc[k] > top2Ncc) {
+                top2Ncc = refNcc[k];
+            }
+        }
+        float margin = top1Ncc - Math.max(-1f, top2Ncc);
+
+        // Identical-room tie-breaker: among near-tied peaks (within 0.045 NCC of top1),
+        // prefer the one closest to the player's last known position.
+        int chosenIdx = top1Idx;
+        if (lastMapX > 0f && lastMapY > 0f) {
+            float bestDist = Float.POSITIVE_INFINITY;
+            for (int k = 0; k < peakCount; k++) {
+                if (refNcc[k] >= top1Ncc - 0.045f) {
+                    float px = refX[k] * GRID_TO_MAP;
+                    float py = refY[k] * GRID_TO_MAP;
+                    float d = (float) Math.hypot(px - lastMapX, py - lastMapY);
+                    if (d < bestDist) {
+                        bestDist = d;
+                        chosenIdx = k;
                     }
                 }
             }
         }
-        if (bestNcc >= 0.48f) {
-            return new TrackResult(bestGx * GRID_TO_MAP, bestGy * GRID_TO_MAP, bestNcc, true);
-        }
-        return null;
+        return new TrackResult(refX[chosenIdx] * GRID_TO_MAP, refY[chosenIdx] * GRID_TO_MAP,
+                refNcc[chosenIdx], true, margin);
     }
 
     private static final class RingSample {

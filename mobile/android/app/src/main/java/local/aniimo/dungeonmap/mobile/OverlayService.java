@@ -773,10 +773,36 @@ public final class OverlayService extends Service {
 
     private void showUnlockChip() {
         removeUnlockChip();
-        int touchSize = dp(40);
-        int visualSize = dp(30);
         int safePad = dp(8);
         int slop = ViewConfiguration.get(visual).getScaledTouchSlop();
+        boolean isLand = screenWidth > screenHeight;
+        int visualSize;
+        int touchSize;
+        int minX, maxX, minY, maxY, x, y;
+
+        if (isLand) {
+            int iconPx = Math.max(dp(20), Math.min(dp(34), Math.round(screenHeight * 0.045f)));
+            visualSize = iconPx;
+            touchSize = Math.max(dp(40), iconPx + dp(14));
+            int cx = screenWidth - Math.round(screenHeight * 0.4044f);
+            int cy = Math.round(screenHeight * 0.0559f);
+            minX = 0;
+            maxX = Math.max(0, screenWidth - touchSize);
+            minY = 0;
+            maxY = Math.max(0, screenHeight - touchSize);
+            x = OverlayGeometry.clamp(cx - touchSize / 2, minX, maxX);
+            y = OverlayGeometry.clamp(cy - touchSize / 2, minY, maxY);
+        } else {
+            touchSize = dp(40);
+            visualSize = dp(28);
+            minX = safe.x + safePad;
+            maxX = Math.max(minX, safe.x + safe.width - touchSize - safePad);
+            minY = safe.y + safePad;
+            maxY = Math.max(minY, safe.y + safe.height - touchSize - safePad);
+            OverlayGeometry.Box box = expandedBox != null ? expandedBox : panelBox();
+            x = Math.max(minX, Math.min(maxX, box.x + box.width - touchSize - dp(4)));
+            y = Math.max(minY, Math.min(maxY, box.y + dp(4)));
+        }
 
         FrameLayout container = new FrameLayout(visual);
         container.setBackgroundColor(Color.TRANSPARENT);
@@ -784,23 +810,12 @@ public final class OverlayService extends Service {
         container.setFocusable(true);
         container.setContentDescription("点击解除锁定，拖动可移动解锁按钮");
 
-        Ui.Palette p = Ui.palette(visual);
-        LockIconView icon = new LockIconView(visual, true);
+        LockIconView icon = new LockIconView(visual, true, true);
         icon.setClickable(false);
         icon.setFocusable(false);
-        icon.setBackground(Ui.background(visual, p.pillBg, p.accent, 15));
+        icon.setBackground(null);
         FrameLayout.LayoutParams ip = new FrameLayout.LayoutParams(visualSize, visualSize, Gravity.CENTER);
         container.addView(icon, ip);
-
-        // Always keep unlock chip strictly inside safe area (never under camera cutout or gesture edge).
-        int minX = safe.x + safePad;
-        int maxX = Math.max(minX, safe.x + safe.width - touchSize - safePad);
-        int minY = safe.y + safePad;
-        int maxY = Math.max(minY, safe.y + safe.height - touchSize - safePad);
-
-        OverlayGeometry.Box box = expandedBox != null ? expandedBox : panelBox();
-        int x = Math.max(minX, Math.min(maxX, box.x + box.width - touchSize - dp(4)));
-        int y = Math.max(minY, Math.min(maxY, box.y + dp(4)));
 
         unlockParams = new WindowManager.LayoutParams(
             touchSize, touchSize,
@@ -808,6 +823,7 @@ public final class OverlayService extends Service {
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
                 | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
                 | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+                | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
                 | WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED,
             PixelFormat.TRANSLUCENT
         );
@@ -816,7 +832,9 @@ public final class OverlayService extends Service {
         unlockParams.y = y;
         unlockParams.setTitle("Aniimo unlock chip");
         unlockParams.windowAnimations = 0;
-        if (Build.VERSION.SDK_INT >= 28) {
+        if (Build.VERSION.SDK_INT >= 30) {
+            unlockParams.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS;
+        } else if (Build.VERSION.SDK_INT >= 28) {
             unlockParams.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
         }
         if (Build.VERSION.SDK_INT >= 30) unlockParams.setFitInsetsTypes(0);

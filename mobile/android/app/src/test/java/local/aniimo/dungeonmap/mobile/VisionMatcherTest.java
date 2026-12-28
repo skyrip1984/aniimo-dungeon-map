@@ -301,4 +301,93 @@ public final class VisionMatcherTest {
         assertEquals(trueGx * 4f, tr.mapX, 12f);
         assertEquals(trueGy * 4f, tr.mapY, 12f);
     }
+
+    private static void paintDistinctRoom(byte[] grid, int cx, int cy) {
+        for (int y = cy - 28; y <= cy + 28; y++) {
+            for (int x = cx - 28; x <= cx + 28; x++) {
+                boolean hArm = (y >= cy - 8 && y <= cy + 2 && x >= cx - 22 && x <= cx + 26);
+                boolean vArm = (x >= cx - 22 && x <= cx - 6 && y >= cy - 24 && y <= cy + 24);
+                boolean alcove = (x >= cx + 8 && x <= cx + 22 && y >= cy + 10 && y <= cy + 22);
+                grid[y * 512 + x] = (byte) ((hArm || vArm || alcove) ? 200 : 15);
+            }
+        }
+    }
+
+    private static int[] renderMinimapFrame(byte[] grid, int trueGx, int trueGy) {
+        int w = 1584, h = 720;
+        int[] argb = new int[w * h];
+        for (int y = 0; y < h; y++) {
+            for (int x = 0; x < w; x++) {
+                argb[y * w + x] = (((x / 8) + (y / 8)) & 1) == 0 ? 0xff101820 : 0xffd0d8e0;
+            }
+        }
+        float cx = 196f, cy = 112f;
+        float scMini = h / 1477.0f;
+        float invScale = 1.0f / (scMini * 4.0f);
+        int rMax = Math.round(0.095f * h);
+        for (int dy = -rMax; dy <= rMax; dy++) {
+            for (int dx = -rMax; dx <= rMax; dx++) {
+                if (dx * dx + dy * dy > rMax * rMax) continue;
+                int sx = Math.round(cx + dx);
+                int sy = Math.round(cy + dy);
+                int gx = Math.max(0, Math.min(511, Math.round(trueGx + dx * invScale)));
+                int gy = Math.max(0, Math.min(511, Math.round(trueGy + dy * invScale)));
+                int lum = grid[gy * 512 + gx] & 0xff;
+                argb[sy * w + sx] = 0xff000000 | (lum << 16) | (lum << 8) | lum;
+            }
+        }
+        return argb;
+    }
+
+    @Test
+    public void identicalRoomsPreferNearestPeakInsteadOfTeleporting() {
+        byte[] grid = new byte[512 * 512];
+        paintDistinctRoom(grid, 140, 140);
+        paintDistinctRoom(grid, 380, 380);
+        VisionMatcher.MapGrid mg = new VisionMatcher.MapGrid(
+                20080, grid, 140 * 4f, 140 * 4f, 380 * 4f, 380 * 4f, new float[]{200, 200, 1800, 1800});
+        VisionMatcher matcher = new VisionMatcher(Collections.singletonList(mg));
+
+        int[] argb = renderMinimapFrame(grid, 140, 140);
+        VisionMatcher.TrackResult nearA = matcher.trackMinimap(
+                20080, argb, 1584, 720, 196f, 112f, 142 * 4f, 140 * 4f, true);
+        assertNotNull(nearA);
+        assertTrue(nearA.global);
+        assertEquals(140 * 4f, nearA.mapX, 12f);
+        assertEquals(140 * 4f, nearA.mapY, 12f);
+
+        VisionMatcher.TrackResult nearB = matcher.trackMinimap(
+                20080, argb, 1584, 720, 196f, 112f, 378 * 4f, 380 * 4f, true);
+        assertNotNull(nearB);
+        assertTrue(nearB.global);
+        assertEquals(380 * 4f, nearB.mapX, 12f);
+        assertEquals(380 * 4f, nearB.mapY, 12f);
+    }
+
+    @Test
+    public void localSearchMotionPriorPreventsWallHop() {
+        byte[] grid = new byte[512 * 512];
+        // Periodic identical corridor motif repeating every 13 grid cells (= 52 map px)
+        // so both (200,200) and (213,200) have identical minimap ring appearance.
+        for (int y = 140; y <= 260; y++) {
+            for (int x = 135; x <= 290; x++) {
+                int lx = Math.floorMod(x - 200, 13);
+                boolean pillar = (lx >= 2 && lx <= 4 && Math.abs(y - 200) <= 5);
+                boolean band = Math.abs(y - 200) <= 14;
+                grid[y * 512 + x] = (byte) (pillar ? 30 : (band ? 200 : 15));
+            }
+        }
+        VisionMatcher.MapGrid mg = new VisionMatcher.MapGrid(
+                20080, grid, 200 * 4f, 200 * 4f, 213 * 4f, 200 * 4f, new float[]{200, 200, 1800, 1800});
+        VisionMatcher matcher = new VisionMatcher(Collections.singletonList(mg));
+
+        int[] argb = renderMinimapFrame(grid, 213, 200);
+        // Prior right on (200, 200) stays locked on (200, 200) instead of hopping 52px to (213, 200).
+        VisionMatcher.TrackResult tr = matcher.trackMinimap(
+                20080, argb, 1584, 720, 196f, 112f, 200 * 4f, 200 * 4f, 96f, false);
+        assertNotNull(tr);
+        assertFalse(tr.global);
+        assertEquals(200 * 4f, tr.mapX, 12f);
+        assertEquals(200 * 4f, tr.mapY, 12f);
+    }
 }
