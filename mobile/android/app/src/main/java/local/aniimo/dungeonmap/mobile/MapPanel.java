@@ -13,6 +13,7 @@ import android.view.View;
 import android.view.ViewConfiguration;
 import android.widget.Button;
 import android.widget.FrameLayout;
+import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
 import android.widget.SeekBar;
 import android.widget.TextView;
@@ -234,7 +235,9 @@ final class MapPanel extends FrameLayout {
 
     private final SharedPreferences prefs;
     private final DungeonView map;
+    private final HorizontalScrollView topBarScroll;
     private final LinearLayout topBar;
+    private int topControlInsetPx = 0;
     private final LinearLayout liveStrip;
     private final TextView liveStatusText, dragGrip, pickerGrip, pickerTitle;
     private final Button trackBtn, extractBtn, recenterBtn, choose, fit, pickerBack;
@@ -285,7 +288,12 @@ final class MapPanel extends FrameLayout {
         addView(map, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
 
         // Layer 1: Compact floating top control pill (no dungeon name!)
+        topBarScroll = new HorizontalScrollView(c);
+        topBarScroll.setHorizontalScrollBarEnabled(false);
+        topBarScroll.setOverScrollMode(View.OVER_SCROLL_NEVER);
+        topBarScroll.setFillViewport(false);
         topBar = Ui.row(c);
+        topBar.setClickable(true);
         topBar.setPadding(Ui.dp(c, 4), 0, Ui.dp(c, 4), 0);
         topBar.setBackground(Ui.background(c, p.pillBg, p.pillBorder, 17));
 
@@ -303,6 +311,7 @@ final class MapPanel extends FrameLayout {
                 if (windowController == null) return false;
                 switch (e.getActionMasked()) {
                     case MotionEvent.ACTION_DOWN:
+                        if (v.getParent() != null) v.getParent().requestDisallowInterceptTouchEvent(true);
                         startX = e.getRawX();
                         startY = e.getRawY();
                         moved = false;
@@ -317,10 +326,12 @@ final class MapPanel extends FrameLayout {
                         }
                         return true;
                     case MotionEvent.ACTION_UP:
+                        if (v.getParent() != null) v.getParent().requestDisallowInterceptTouchEvent(false);
                         if (!moved) v.performClick();
                         windowController.onMoveEnd();
                         return true;
                     case MotionEvent.ACTION_CANCEL:
+                        if (v.getParent() != null) v.getParent().requestDisallowInterceptTouchEvent(false);
                         windowController.onMoveEnd();
                         return true;
                     default:
@@ -369,10 +380,11 @@ final class MapPanel extends FrameLayout {
         collapse.setOnClickListener(v -> close.run());
         topBar.addView(collapse);
 
+        topBarScroll.addView(topBar, new FrameLayout.LayoutParams(LayoutParams.WRAP_CONTENT, Ui.dp(c, 34)));
         LayoutParams topParams = new LayoutParams(LayoutParams.WRAP_CONTENT, Ui.dp(c, 34),
             Gravity.TOP | Gravity.CENTER_HORIZONTAL);
         topParams.topMargin = Ui.dp(c, 4);
-        addView(topBar, topParams);
+        addView(topBarScroll, topParams);
 
         // Layer 1b: Compact live tracking status strip (visible only while capture is active)
         liveStrip = Ui.row(c);
@@ -480,6 +492,7 @@ final class MapPanel extends FrameLayout {
                 if (windowController == null) return false;
                 switch (e.getActionMasked()) {
                     case MotionEvent.ACTION_DOWN:
+                        if (v.getParent() != null) v.getParent().requestDisallowInterceptTouchEvent(true);
                         startX = e.getRawX();
                         startY = e.getRawY();
                         moved = false;
@@ -494,10 +507,12 @@ final class MapPanel extends FrameLayout {
                         }
                         return true;
                     case MotionEvent.ACTION_UP:
+                        if (v.getParent() != null) v.getParent().requestDisallowInterceptTouchEvent(false);
                         if (!moved) v.performClick();
                         windowController.onMoveEnd();
                         return true;
                     case MotionEvent.ACTION_CANCEL:
+                        if (v.getParent() != null) v.getParent().requestDisallowInterceptTouchEvent(false);
                         windowController.onMoveEnd();
                         return true;
                     default:
@@ -691,11 +706,35 @@ final class MapPanel extends FrameLayout {
         }), new FrameLayout.LayoutParams(-1, -1));
     }
 
+    void setTopControlInset(int insetPx) {
+        int next = Math.max(0, insetPx);
+        int h = getHeight();
+        int maxAllowed = h > Ui.dp(getContext(), 120) ? h - Ui.dp(getContext(), 120) : next;
+        next = Math.min(next, maxAllowed);
+        if (next == topControlInsetPx) return;
+        topControlInsetPx = next;
+        Context c = getContext();
+        LayoutParams topParams = (LayoutParams) topBarScroll.getLayoutParams();
+        if (topParams != null) {
+            topParams.topMargin = Ui.dp(c, 4) + next;
+        }
+        LayoutParams liveParams = (LayoutParams) liveStrip.getLayoutParams();
+        if (liveParams != null) {
+            liveParams.topMargin = Ui.dp(c, 42) + next;
+        }
+        LayoutParams zoomParams = (LayoutParams) verticalZoomCol.getLayoutParams();
+        if (zoomParams != null) {
+            zoomParams.topMargin = Ui.dp(c, 44) + next;
+        }
+        requestLayout();
+    }
+
     void showMap() {
         boolean wasPicking = picking;
         picking = false;
         pickerSlot.removeAllViews();
         updateVisibilityAndChrome();
+        android.util.Log.i("AniimoOverlay", "showMap topInset=" + topControlInsetPx + " w=" + getWidth() + " h=" + getHeight());
         if (wasPicking && pickingListener != null) pickingListener.accept(false);
     }
 
@@ -710,6 +749,7 @@ final class MapPanel extends FrameLayout {
     private void updateVisibilityAndChrome() {
         if (locked) {
             map.setVisibility(View.VISIBLE);
+            topBarScroll.setVisibility(View.GONE);
             topBar.setVisibility(View.GONE);
             liveStrip.setVisibility(View.GONE);
             verticalZoomCol.setVisibility(View.GONE);
@@ -720,6 +760,7 @@ final class MapPanel extends FrameLayout {
             setBackground(null);
         } else if (picking) {
             map.setVisibility(View.INVISIBLE);
+            topBarScroll.setVisibility(View.GONE);
             topBar.setVisibility(View.GONE);
             liveStrip.setVisibility(View.GONE);
             verticalZoomCol.setVisibility(View.GONE);
@@ -729,12 +770,18 @@ final class MapPanel extends FrameLayout {
             setBackground(null);
         } else {
             map.setVisibility(View.VISIBLE);
+            topBarScroll.setVisibility(View.VISIBLE);
             topBar.setVisibility(View.VISIBLE);
             liveStrip.setVisibility(captureActive ? View.VISIBLE : View.GONE);
             verticalZoomCol.setVisibility(View.VISIBLE);
             opacityBar.setVisibility(View.VISIBLE);
             resizeHandle.setVisibility(View.VISIBLE);
             pickerContainer.setVisibility(View.GONE);
+            topBarScroll.bringToFront();
+            liveStrip.bringToFront();
+            verticalZoomCol.bringToFront();
+            opacityBar.bringToFront();
+            resizeHandle.bringToFront();
             // Pure transparent behind map; faint thin outline only for unlocked resizing reference
             setBackground(Ui.background(getContext(), Color.TRANSPARENT, Ui.palette(getContext()).pillBorder, 12));
         }

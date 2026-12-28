@@ -68,6 +68,7 @@ public final class OverlayService extends Service {
     private SharedPreferences prefs;
     private OverlayGeometry.Box safe, fullScreen, buttonBox, expandedBox, dragOrigin;
     private int screenWidth = 1080, screenHeight = 1920;
+    private int visibleTopInset = 0;
     private String orientation = "portrait";
     private boolean expanded = false, locked = false, picking = false, menuOpen = false, menuOnLeft = true;
     private boolean lockedAutoHidden = false;
@@ -469,7 +470,21 @@ public final class OverlayService extends Service {
         tucked = false;
         applyBubbleVisual(false);
         root.setOnApplyWindowInsetsListener((v, insets) -> {
-            if (Build.VERSION.SDK_INT < 30) {
+            if (Build.VERSION.SDK_INT >= 30) {
+                int nextVisTop = insets.getInsets(
+                    WindowInsets.Type.statusBars() | WindowInsets.Type.displayCutout()).top;
+                if (nextVisTop != visibleTopInset) {
+                    visibleTopInset = nextVisTop;
+                    if (expanded && !picking && expandedBox != null && panel != null) {
+                        main.post(() -> {
+                            if (!destroyed && expanded && !picking && expandedBox != null && panel != null) {
+                                int minTopTouchY = Math.max(dp(26), visibleTopInset);
+                                panel.setTopControlInset(Math.max(0, minTopTouchY - expandedBox.y));
+                            }
+                        });
+                    }
+                }
+            } else {
                 OverlayGeometry.Box previous = safe;
                 readSafeArea(insets);
                 if (previous.x != safe.x || previous.y != safe.y || previous.width != safe.width || previous.height != safe.height) {
@@ -980,6 +995,9 @@ public final class OverlayService extends Service {
             fullScreen = new OverlayGeometry.Box(bounds.left, bounds.top, bounds.width(), bounds.height());
             Insets insets = metrics.getWindowInsets().getInsetsIgnoringVisibility(
                 WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
+            Insets visTop = metrics.getWindowInsets().getInsets(
+                WindowInsets.Type.statusBars() | WindowInsets.Type.displayCutout());
+            visibleTopInset = visTop.top;
             left = bounds.left + insets.left;
             top = bounds.top + insets.top;
             right = bounds.right - insets.right;
@@ -1011,6 +1029,7 @@ public final class OverlayService extends Service {
                 if (orientation.equals("landscape")) right -= dp(48);
                 else bottom -= dp(48);
             }
+            visibleTopInset = top;
         }
         int margin = dp(6);
         safe = new OverlayGeometry.Box(
@@ -1038,6 +1057,14 @@ public final class OverlayService extends Service {
         params.y = b.y;
         params.width = b.width;
         params.height = b.height;
+        if (panel != null) {
+            if (expanded && !picking) {
+                int minTopTouchY = Math.max(dp(26), visibleTopInset);
+                panel.setTopControlInset(Math.max(0, minTopTouchY - b.y));
+            } else {
+                panel.setTopControlInset(0);
+            }
+        }
         if (update) updateRootLayout();
         syncOverlayRectForCapture();
     }
