@@ -160,6 +160,7 @@ public final class SettingsActivity extends Activity {
         addSwitch(card, "放开悬浮球后自动贴边吸附", "snap", true);
         addSwitch(card, "极简线框雷达模式（减少遮挡）", "wireframe", true);
         addSwitch(card, "长按粉钻蛋瞬看地图（松手收起）", "peek_enabled", true);
+        addSwitch(card, "锁定后操作游戏自动隐藏地图（停手1秒显示）", "lock_auto_hide", true);
         addSwitch(card, "锁定穿透后自动降低透明度", "lock_auto_dim", true);
         addSlider(card, "锁定穿透透明度", "locked_opacity", 15, 100, 40);
         addSlider(card, "悬浮窗透明度", "opacity", 20, 100, 80);
@@ -246,10 +247,11 @@ public final class SettingsActivity extends Activity {
         addSwitch(card, "自动跟随人物居中（雷达视角）", "tracking.follow", true);
         addSwitch(card, "实时动态重算路线与撤离建议", "tracking.dynamic_route", true);
         addSwitch(card, "自动识别到地宫时弹出地图", "tracking.auto_expand", false);
+        addSwitch(card, "离开摸蛋后转低功耗待机（下局免重复授权）", "tracking.standby_on_exit", true);
         addSliderUnit(card, "外岛后门回船预估耗时", "outer_back_sec", 20, 120, 55, "s");
 
         TextView note = Ui.text(this,
-            "• 仅在手机本地识别画面中的大地图/小地图与左上角倒计时，不保存或上传任何截图\n• 进入地宫后打开一次大地图即可秒匹配，随后自动实时定位并计算撤离时机",
+            "• 仅在手机本地识别画面中的大地图/小地图与左上角倒计时，不保存或上传任何截图\n• 进入地宫后打开一次大地图即可秒匹配，随后自动实时定位并计算撤离时机\n• Android 14+ 系统规定录屏授权不可跨重启永久保存，开启待机模式后同一场游戏内多局摸蛋只需授权一次",
             11, palette.muted);
         note.setLineSpacing(Ui.dp(this, 2), 1f);
         note.setPadding(0, Ui.dp(this, 6), 0, 0);

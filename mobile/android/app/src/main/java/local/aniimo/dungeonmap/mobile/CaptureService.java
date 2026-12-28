@@ -50,6 +50,9 @@ public final class CaptureService extends Service {
     private static final String CHANNEL = "vision-capture";
     private static final int CAPTURE_NOTICE = 42;
     private static final long MIN_INTERVAL_MS = 650L;
+    private static final long MOTION_INTERVAL_MS = 120L;
+    private static final long STILL_DELAY_MS = 1000L;
+    private static final long STANDBY_INTERVAL_MS = 2500L;
     private static final float ROOM_VISIT_RADIUS_PX = 85f;
     private static final float SMOOTH_ALPHA = 0.55f;
     private static final int EGG_HEIST_EXIT_FRAMES = 18;
@@ -69,6 +72,18 @@ public final class CaptureService extends Service {
     private int[] pixelBuf;
     private volatile boolean stopping = false;
     private volatile long lastProcessedMs = 0L;
+    private volatile long lastMotionCheckMs = 0L;
+    private long lastMotionDetectedMs = 0L;
+    private boolean gameActive = false;
+    private boolean standbyMode = false;
+    private byte[] prevMotionGrid = null;
+    private final byte[] currMotionGrid = new byte[VisionMatcher.MOTION_LEN];
+    private final Runnable stillnessRunnable = () -> {
+        if (!stopping && gameActive && SystemClock.elapsedRealtime() - lastMotionDetectedMs >= STILL_DELAY_MS - 30L) {
+            gameActive = false;
+            LiveTrackingState.publishGameActive(false);
+        }
+    };
 
     // Tracking session state (vision thread only)
     private int matchedMapId = -1;
@@ -249,6 +264,11 @@ public final class CaptureService extends Service {
             pendingGlobalX = -1f;
             pendingGlobalY = -1f;
             pendingGlobalStreak = 0;
+            lastMotionCheckMs = 0L;
+            lastMotionDetectedMs = 0L;
+            gameActive = false;
+            standbyMode = false;
+            prevMotionGrid = null;
             LiveTrackingState.setForceReplanCallback(() -> {
                 Handler h = visionHandler;
                 if (h != null && !stopping) {
@@ -355,12 +375,23 @@ public final class CaptureService extends Service {
             image = reader.acquireLatestImage();
             if (image == null || stopping) return;
             long now = SystemClock.elapsedRealtime();
-            if (now - lastProcessedMs < MIN_INTERVAL_MS) return;
-            lastProcessedMs = now;
+
+            boolean runMotion;
+            boolean runVision;
+            if (standbyMode) {
+                if (now - lastProcessedMs < STANDBY_INTERVAL_MS) return;
+                lastProcessedMs = now;
+                runMotion = false;
+                runVision = true;
+            } else {
+                runMotion = (now - lastMotionCheckMs >= MOTION_INTERVAL_MS);
+                runVision = (now - lastProcessedMs >= MIN_INTERVAL_MS);
+                if (!runMotion && !runVision) return;
+            }
 
             int w = image.getWidth();
             int h = image.getHeight();
-            framesReceived++;
+            if (runVision) framesReceived++;
 
             Image.Plane plane = image.getPlanes()[0];
             ByteBuffer buf = plane.getBuffer();
@@ -393,16 +424,20 @@ public final class CaptureService extends Service {
             int activeW = x1 - x0 + 1;
             int activeH = y1 - y0 + 1;
             if (activeW <= activeH || activeH < 180) {
-                if (eggHeistHudSeen) {
+                if (standbyMode) return;
+                if (runVision && eggHeistHudSeen) {
                     eggHeistMissingStreak += 2;
                     if (eggHeistMissingStreak >= EGG_HEIST_EXIT_FRAMES) {
                         handleLeftEggHeist();
                         return;
                     }
                 }
-                lastDiagStage = "portrait(" + activeW + "x" + activeH + ")";
-                maybeLogDiag(now);
-                publishCurrent(false, "请横屏进入游戏");
+                if (runVision) {
+                    lastProcessedMs = now;
+                    lastDiagStage = "portrait(" + activeW + "x" + activeH + ")";
+                    maybeLogDiag(now);
+                    publishCurrent(false, "请横屏进入游戏");
+                }
                 return;
             }
             int[] useBuf = pixelBuf;
@@ -412,7 +447,33 @@ public final class CaptureService extends Service {
                     System.arraycopy(pixelBuf, (y0 + y) * w + x0, useBuf, y * activeW, activeW);
                 }
             }
-            processFrame(useBuf, activeW, activeH, now);
+            if (standbyMode) {
+                ensureEnginesLoaded();
+                if (matcher != null && (matcher.detectEggHeistHud(useBuf, activeW, activeH)
+                        || matcher.matchBigMap(useBuf, activeW, activeH) != null)) {
+                    standbyMode = false;
+                    eggHeistHudSeen = true;
+                    eggHeistMissingStreak = 0;
+                    mapLockedByVision = false;
+                    hasPosition = false;
+                    gameActive = false;
+                    prevMotionGrid = null;
+                    lastMotionCheckMs = 0L;
+                    android.util.Log.i("AniimoCapture", "Detected Egg Heist HUD — waking up from standby");
+                    mainHandler.post(() -> Toast.makeText(
+                            CaptureService.this, "已进入摸蛋玩法，自动恢复识图追踪", Toast.LENGTH_SHORT).show());
+                    processFrame(useBuf, activeW, activeH, now);
+                }
+                return;
+            }
+            if (runMotion) {
+                lastMotionCheckMs = now;
+                updateMotionState(useBuf, activeW, activeH, now);
+            }
+            if (runVision) {
+                lastProcessedMs = now;
+                processFrame(useBuf, activeW, activeH, now);
+            }
         } catch (RuntimeException error) {
             android.util.Log.w("AniimoCapture", "Frame processing error", error);
         } finally {
@@ -423,6 +484,34 @@ public final class CaptureService extends Service {
                 }
             }
         }
+    }
+
+    private void updateMotionState(int[] argb, int w, int h, long nowMs) {
+        boolean resetRef = LiveTrackingState.consumeMotionRefReset();
+        if (LiveTrackingState.isMotionSuppressed(nowMs) || resetRef) {
+            if (prevMotionGrid == null) prevMotionGrid = new byte[VisionMatcher.MOTION_LEN];
+            VisionMatcher.sampleMotionGrid(argb, w, h, prevMotionGrid);
+            return;
+        }
+        VisionMatcher.sampleMotionGrid(argb, w, h, currMotionGrid);
+        if (prevMotionGrid == null) {
+            prevMotionGrid = new byte[VisionMatcher.MOTION_LEN];
+            System.arraycopy(currMotionGrid, 0, prevMotionGrid, 0, VisionMatcher.MOTION_LEN);
+            return;
+        }
+        if (VisionMatcher.detectFrameMotion(prevMotionGrid, currMotionGrid)) {
+            lastMotionDetectedMs = nowMs;
+            Handler hdl = visionHandler;
+            if (hdl != null) {
+                hdl.removeCallbacks(stillnessRunnable);
+                hdl.postDelayed(stillnessRunnable, STILL_DELAY_MS + 40L);
+            }
+            if (!gameActive) {
+                gameActive = true;
+                LiveTrackingState.publishGameActive(true);
+            }
+        }
+        System.arraycopy(currMotionGrid, 0, prevMotionGrid, 0, VisionMatcher.MOTION_LEN);
     }
 
     private static boolean isBlackRow(int[] argb, int w, int y, int step) {
@@ -498,6 +587,11 @@ public final class CaptureService extends Service {
         if (bigMatch != null) {
             eggHeistHudSeen = true;
             eggHeistMissingStreak = 0;
+            if (gameActive) {
+                gameActive = false;
+                if (visionHandler != null) visionHandler.removeCallbacks(stillnessRunnable);
+                LiveTrackingState.publishGameActive(false);
+            }
             lastDiagStage = "bigmap:" + bigMatch.mapId;
             lastTrackGlobal = false;
             maybeLogDiag(nowMs);
@@ -783,6 +877,41 @@ public final class CaptureService extends Service {
     }
 
     private void handleLeftEggHeist() {
+        boolean keepStandby = prefs.getBoolean("tracking.standby_on_exit", true);
+        if (keepStandby) {
+            standbyMode = true;
+            mapLockedByVision = false;
+            hasPosition = false;
+            matchedMapId = -1;
+            lastPlan = null;
+            visitedRooms.clear();
+            keyUsed = false;
+            eggHeistHudSeen = false;
+            eggHeistMissingStreak = 0;
+            gameActive = false;
+            prevMotionGrid = null;
+            lowNccStreak = 0;
+            pendingGlobalStreak = 0;
+            if (visionHandler != null) visionHandler.removeCallbacks(stillnessRunnable);
+            android.util.Log.i("AniimoCapture", "Left Egg Heist HUD — collapsing map and entering standby");
+            LiveTrackingState.publish(new LiveTrackingState.Snapshot(
+                    true, -1, false, 0f, 0f, 0f, 0f,
+                    -1, -1, 0, 300000, false, false, null, null,
+                    "待机中·下局进入摸蛋自动恢复", false, true
+            ));
+            mainHandler.post(() -> {
+                if (OverlayService.isRunning()) {
+                    try {
+                        startService(new Intent(CaptureService.this, OverlayService.class)
+                                .setAction(OverlayService.COLLAPSE));
+                    } catch (RuntimeException ignored) {
+                    }
+                }
+                Toast.makeText(CaptureService.this,
+                        "已离开摸蛋玩法，地图已关闭并转入待机（下局免重复授权）", Toast.LENGTH_SHORT).show();
+            });
+            return;
+        }
         if (stopping) return;
         stopping = true;
         android.util.Log.i("AniimoCapture", "Left Egg Heist HUD, auto-stopping tracking and collapsing map");
@@ -831,6 +960,11 @@ public final class CaptureService extends Service {
             pendingGlobalX = -1f;
             pendingGlobalY = -1f;
             pendingGlobalStreak = 0;
+            lastMotionCheckMs = 0L;
+            lastMotionDetectedMs = 0L;
+            gameActive = false;
+            standbyMode = false;
+            prevMotionGrid = null;
             candidateMiniMapId = -1;
             candidateMiniStreak = 0;
             lastPlan = null;
@@ -878,7 +1012,8 @@ public final class CaptureService extends Service {
         LiveTrackingState.publish(new LiveTrackingState.Snapshot(
                 true, matchedMapId, hasPosition, playerX, playerY, headingDeg, lastNcc,
                 lastRemainSec, lastTideSec, lastCoins, lastCoinGoal,
-                LiveTrackingState.isForceExtract(), occluded, lastPlan, visitedRooms, hint
+                LiveTrackingState.isForceExtract(), occluded, lastPlan, visitedRooms, hint,
+                gameActive, standbyMode
         ));
     }
 
@@ -909,6 +1044,7 @@ public final class CaptureService extends Service {
             projection = null;
         }
         if (visionThread != null) {
+            if (visionHandler != null) visionHandler.removeCallbacks(stillnessRunnable);
             visionThread.quitSafely();
             visionThread = null;
             visionHandler = null;

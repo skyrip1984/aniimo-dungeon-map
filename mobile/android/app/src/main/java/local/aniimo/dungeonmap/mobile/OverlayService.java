@@ -70,10 +70,12 @@ public final class OverlayService extends Service {
     private int screenWidth = 1080, screenHeight = 1920;
     private String orientation = "portrait";
     private boolean expanded = false, locked = false, picking = false, menuOpen = false, menuOnLeft = true;
+    private boolean lockedAutoHidden = false;
     private boolean tucked = false, tuckLeft = true, destroyed = false, receiverRegistered = false;
     private boolean currentDark = false;
     private int lastMatchedMapId = -1;
     private ValueAnimator animation;
+    private ValueAnimator hideAnim;
     private AppOpsManager appOps;
 
     private final LiveTrackingState.Listener trackingListener = snapshot -> {
@@ -88,6 +90,7 @@ public final class OverlayService extends Service {
             lastMatchedMapId = -1;
         }
         panel.onTrackingUpdated(snapshot);
+        updateLockedAutoHide(snapshot);
     };
 
     private final AppOpsManager.OnOpChangedListener permissionChange = (op, name) -> {
@@ -107,7 +110,11 @@ public final class OverlayService extends Service {
             return;
         }
         panel.reload();
-        if ((key.equals("opacity") || key.equals("locked_opacity") || key.equals("lock_auto_dim")) && expanded) {
+        if (key.equals("lock_auto_hide")) {
+            updateLockedAutoHide(LiveTrackingState.get());
+            return;
+        }
+        if ((key.equals("opacity") || key.equals("locked_opacity") || key.equals("lock_auto_dim")) && expanded && !lockedAutoHidden) {
             params.alpha = currentExpandedAlpha();
             updateRootLayout();
         }
@@ -750,12 +757,57 @@ public final class OverlayService extends Service {
             params.alpha = panel.targetAlpha(true);
             updateRootLayout();
             showUnlockChip();
+            updateLockedAutoHide(LiveTrackingState.get());
         } else {
             clearLockState();
         }
     }
 
+    private void updateLockedAutoHide(LiveTrackingState.Snapshot s) {
+        boolean wantHide = locked && expanded && !picking
+            && s != null && s.captureActive && !s.standby && s.gameActive
+            && prefs.getBoolean("lock_auto_hide", true);
+        if (wantHide == lockedAutoHidden) return;
+        lockedAutoHidden = wantHide;
+        cancelHideAnim();
+        if (params == null || root == null || !expanded) return;
+        float fromAlpha = params.alpha;
+        float toAlpha = wantHide ? 0f : currentExpandedAlpha();
+        LiveTrackingState.notifyOverlayAlphaTransition(450L);
+        if (!ValueAnimator.areAnimatorsEnabled() || Math.abs(fromAlpha - toAlpha) < 0.01f) {
+            params.alpha = toAlpha;
+            updateRootLayout();
+            return;
+        }
+        hideAnim = ValueAnimator.ofFloat(fromAlpha, toAlpha);
+        hideAnim.setDuration(wantHide ? 140L : 200L);
+        hideAnim.addUpdateListener(a -> {
+            if (destroyed || params == null || !expanded) return;
+            params.alpha = (float) a.getAnimatedValue();
+            updateRootLayout();
+        });
+        hideAnim.addListener(new AnimatorListenerAdapter() {
+            @Override
+            public void onAnimationEnd(Animator a) {
+                hideAnim = null;
+                LiveTrackingState.notifyOverlayAlphaTransition(250L);
+            }
+        });
+        hideAnim.start();
+    }
+
+    private void cancelHideAnim() {
+        if (hideAnim != null) {
+            hideAnim.removeAllListeners();
+            hideAnim.removeAllUpdateListeners();
+            hideAnim.cancel();
+            hideAnim = null;
+        }
+    }
+
     private void clearLockState() {
+        cancelHideAnim();
+        lockedAutoHidden = false;
         locked = false;
         removeUnlockChip();
         if (params != null) {
@@ -1144,6 +1196,8 @@ public final class OverlayService extends Service {
     private void collapseImmediately() {
         if (root == null) return;
         dismissPeek();
+        cancelHideAnim();
+        lockedAutoHidden = false;
         cancelAnimation();
         clearLockState();
         expanded = false;
@@ -1358,6 +1412,8 @@ public final class OverlayService extends Service {
         LiveTrackingState.removeListener(trackingListener);
         LiveTrackingState.setExpandedOverlayRect(null);
         dismissPeek();
+        cancelHideAnim();
+        lockedAutoHidden = false;
         cancelAnimation();
         removeUnlockChip();
         main.removeCallbacksAndMessages(null);

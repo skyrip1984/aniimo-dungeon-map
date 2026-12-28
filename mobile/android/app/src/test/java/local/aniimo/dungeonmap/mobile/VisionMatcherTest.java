@@ -390,4 +390,34 @@ public final class VisionMatcherTest {
         assertEquals(200 * 4f, tr.mapX, 12f);
         assertEquals(200 * 4f, tr.mapY, 12f);
     }
+
+    @Test
+    public void detectsGameMotionAndIgnoresStaticOrTinyShimmer() {
+        int w = 640, h = 360;
+        int[] frameA = new int[w * h];
+        int[] frameShimmer = new int[w * h];
+        int[] frameMoved = new int[w * h];
+        for (int y = 0; y < h; y++) {
+            for (int x = 0; x < w; x++) {
+                int v = (((x / 32) + (y / 32)) & 1) == 0 ? 50 : 180;
+                frameA[y * w + x] = 0xff000000 | (v << 16) | (v << 8) | v;
+                // Tiny +-5 shimmer across ~10% of the frame should not trigger hide
+                int vs = ((x % 10 == 0) ? Math.min(255, v + 5) : v);
+                frameShimmer[y * w + x] = 0xff000000 | (vs << 16) | (vs << 8) | vs;
+                // Camera pan / walking shift across center area
+                int vm = ((((x + 18) / 32) + (y / 32)) & 1) == 0 ? 50 : 180;
+                frameMoved[y * w + x] = 0xff000000 | (vm << 16) | (vm << 8) | vm;
+            }
+        }
+        byte[] gA = new byte[VisionMatcher.MOTION_LEN];
+        byte[] gS = new byte[VisionMatcher.MOTION_LEN];
+        byte[] gM = new byte[VisionMatcher.MOTION_LEN];
+        VisionMatcher.sampleMotionGrid(frameA, w, h, gA);
+        VisionMatcher.sampleMotionGrid(frameShimmer, w, h, gS);
+        VisionMatcher.sampleMotionGrid(frameMoved, w, h, gM);
+
+        assertFalse(VisionMatcher.detectFrameMotion(gA, gA));
+        assertFalse(VisionMatcher.detectFrameMotion(gA, gS));
+        assertTrue(VisionMatcher.detectFrameMotion(gA, gM));
+    }
 }

@@ -1047,6 +1047,46 @@ final class VisionMatcher {
         return peaks;
     }
 
+    static final int MOTION_COLS = 24;
+    static final int MOTION_ROWS = 12;
+    static final int MOTION_LEN = MOTION_COLS * MOTION_ROWS;
+
+    static void sampleMotionGrid(int[] argb, int w, int h, byte[] out288) {
+        float x0 = w * 0.18f;
+        float xSpan = w * 0.64f;
+        float y0 = h * 0.16f;
+        float ySpan = h * 0.64f;
+        int idx = 0;
+        for (int r = 0; r < MOTION_ROWS; r++) {
+            int sy = clamp(Math.round(y0 + ((r + 0.5f) / MOTION_ROWS) * ySpan), 0, h - 1);
+            int row = sy * w;
+            for (int c = 0; c < MOTION_COLS; c++) {
+                int sx = clamp(Math.round(x0 + ((c + 0.5f) / MOTION_COLS) * xSpan), 0, w - 1);
+                int px = argb[row + sx];
+                int rr = (px >> 16) & 0xff;
+                int gg = (px >> 8) & 0xff;
+                int bb = px & 0xff;
+                out288[idx++] = (byte) ((299 * rr + 587 * gg + 114 * bb) / 1000);
+            }
+        }
+    }
+
+    static boolean detectFrameMotion(byte[] prev288, byte[] curr288) {
+        if (prev288 == null || curr288 == null || prev288.length < MOTION_LEN || curr288.length < MOTION_LEN) {
+            return false;
+        }
+        int sumDiff = 0;
+        int changed = 0;
+        for (int i = 0; i < MOTION_LEN; i++) {
+            int d = Math.abs((curr288[i] & 0xff) - (prev288[i] & 0xff));
+            sumDiff += d;
+            if (d >= 14) changed++;
+        }
+        float meanDiff = sumDiff / (float) MOTION_LEN;
+        float changedRatio = changed / (float) MOTION_LEN;
+        return (meanDiff >= 6.5f && changedRatio >= 0.14f) || meanDiff >= 11.0f;
+    }
+
     private static int clamp(int v, int lo, int hi) {
         return v < lo ? lo : Math.min(v, hi);
     }

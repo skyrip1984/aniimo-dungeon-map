@@ -807,8 +807,13 @@ final class MapPanel extends FrameLayout {
         Ui.Palette p = Ui.palette(getContext());
         captureActive = s != null && s.captureActive;
         if (trackBtn != null) {
-            trackBtn.setText(captureActive ? "追踪中" : "追踪");
-            trackBtn.setTextColor(captureActive ? p.activeGreen : p.muted);
+            if (captureActive && s != null && s.standby) {
+                trackBtn.setText("待机中");
+                trackBtn.setTextColor(p.accent);
+            } else {
+                trackBtn.setText(captureActive ? "追踪中" : "追踪");
+                trackBtn.setTextColor(captureActive ? p.activeGreen : p.muted);
+            }
         }
         if (captureActive && s != null) {
             lastMinimapOccluded = s.minimapOccluded;
