@@ -123,26 +123,63 @@ final class VisionMatcher {
     private static final float EGG_HUD_HALF_H = 0.0285f;
     private static final float[][] EGG_HUD_TMPL_NORM = buildEggHudTemplates();
 
+    // Settlement screen templates calibrated from QQ图片20261229081530.jpg:
+    // - Bottom-right [🏠 下一步] white pill (32x10 luminance)
+    // - Top-left "探险" 2-char title (24x12 luminance, color-agnostic for success/fail)
+    private static final int END_PILL_COLS = 32;
+    private static final int END_PILL_ROWS = 10;
+    private static final float END_PILL_FROM_RIGHT_H = 0.2978f;
+    private static final float END_PILL_CY_H = 0.9066f;
+    private static final float END_PILL_W_H = 0.3780f;
+    private static final float END_PILL_H_H = 0.0722f;
+    private static final String END_PILL_HEX =
+        "113677666667666667766777776664221adeeeeeeeeeeeeeeeeeeeeeeeeeeec2"
+        + "2e11feeeeeeeeeeeeeefeeeeeeeeeee298010eeeeeeee22bffee6eeeeeeeeeeb"
+        + "e19b0eeeeeefff5fbbc86eeeeeeeeeeee0501eeeeffffffffffd2ffeeeeeeeee"
+        + "a9100eeeffffffffffe2fffffeeeeeed1e11eefffffffffffffffffffeeeeee1"
+        + "1ceeeeefffffffffffffffffffeeeed4119cbbbbbbbbbbbbbbbbcccdddddca12";
+    private static final float[] END_PILL_NORM = buildNormHexTemplate(END_PILL_HEX);
+
+    private static final int END_TITLE_COLS = 24;
+    private static final int END_TITLE_ROWS = 12;
+    private static final float END_TITLE_FROM_LEFT_H = 0.2325f;
+    private static final float END_TITLE_CY_H = 0.1409f;
+    private static final float END_TITLE_W_H = 0.2153f;
+    private static final float END_TITLE_H_H = 0.1031f;
+    private static final String END_TITLE_HEX =
+        "02f0022222111222111f110005f0ffffeef11eff71eee1116efce32223f11f2f"
+        + "49f3fe01dffe96f3f9b11f2f9f826fb214e2de352ff11fbfffffffff14fff32f"
+        + "22711f8f3baca944ffe4fffefff11f2edf6f2fe3b7e243ffc4301f2f7f4f3f52"
+        + "13f11efffa111fef4f6fef2213e2ef3e7fe11fdd2833fe32effef22e12e21e12"
+        + "effffee68f61112e11111e1122222222";
+    private static final float[] END_TITLE_NORM = buildNormHexTemplate(END_TITLE_HEX);
+
+    private static float[] buildNormHexTemplate(String hex) {
+        int len = hex.length();
+        float[] out = new float[len];
+        double sum = 0.0;
+        for (int i = 0; i < len; i++) {
+            float v = Character.digit(hex.charAt(i), 16) / 15.0f;
+            out[i] = v;
+            sum += v;
+        }
+        float mean = (float) (sum / len);
+        double sq = 0.0;
+        for (int i = 0; i < len; i++) {
+            out[i] -= mean;
+            sq += out[i] * out[i];
+        }
+        float invNorm = sq > 1e-6 ? (float) (1.0 / Math.sqrt(sq)) : 0f;
+        for (int i = 0; i < len; i++) {
+            out[i] *= invNorm;
+        }
+        return out;
+    }
+
     private static float[][] buildEggHudTemplates() {
         float[][] out = new float[EGG_HUD_TMPL_HEX.length][256];
         for (int t = 0; t < EGG_HUD_TMPL_HEX.length; t++) {
-            String hex = EGG_HUD_TMPL_HEX[t];
-            double sum = 0.0;
-            for (int i = 0; i < 256; i++) {
-                float v = Character.digit(hex.charAt(i), 16) / 15.0f;
-                out[t][i] = v;
-                sum += v;
-            }
-            float mean = (float) (sum / 256.0);
-            double sq = 0.0;
-            for (int i = 0; i < 256; i++) {
-                out[t][i] -= mean;
-                sq += out[t][i] * out[t][i];
-            }
-            float invNorm = sq > 1e-6 ? (float) (1.0 / Math.sqrt(sq)) : 0f;
-            for (int i = 0; i < 256; i++) {
-                out[t][i] *= invNorm;
-            }
+            out[t] = buildNormHexTemplate(EGG_HUD_TMPL_HEX[t]);
         }
         return out;
     }
@@ -689,6 +726,144 @@ final class VisionMatcher {
         }
         float avg = (s[0] + s[1] + s[2]) / 3f;
         return hits >= 2 && avg >= 0.58f;
+    }
+
+    private static void sampleLuminancePatch(int[] argb, int w, int h,
+                                             float x0, float y0, float pw, float ph,
+                                             int cols, int rows, float[] out) {
+        int idx = 0;
+        for (int r = 0; r < rows; r++) {
+            int sy = clamp(Math.round(y0 + ((r + 0.5f) / rows) * ph), 0, h - 1);
+            int rowOff = sy * w;
+            for (int c = 0; c < cols; c++) {
+                int sx = clamp(Math.round(x0 + ((c + 0.5f) / cols) * pw), 0, w - 1);
+                int px = argb[rowOff + sx];
+                int rr = (px >> 16) & 0xff;
+                int gg = (px >> 8) & 0xff;
+                int bb = px & 0xff;
+                out[idx++] = 0.299f * rr + 0.587f * gg + 0.114f * bb;
+            }
+        }
+    }
+
+    private static float nccWithNormTemplate(float[] patch, float[] normTmpl) {
+        int n = normTmpl.length;
+        double sum = 0.0;
+        for (int i = 0; i < n; i++) sum += patch[i];
+        float mean = (float) (sum / n);
+        double sq = 0.0;
+        double dot = 0.0;
+        for (int i = 0; i < n; i++) {
+            float c = patch[i] - mean;
+            sq += c * c;
+            dot += c * normTmpl[i];
+        }
+        return sq > 1e-2 ? (float) (dot / Math.sqrt(sq)) : -1f;
+    }
+
+    /**
+     * Detect the Egg Heist end-of-match settlement screen (探险成功 / 探险失败).
+     * Anchored on the bottom-right white pill [🏠 下一步] and the top-left "探险" title.
+     */
+    boolean detectMatchEndScreen(int[] argb, int w, int h) {
+        if (argb == null || w <= h || h < 180) return false;
+
+        float pw = END_PILL_W_H * h;
+        float ph = END_PILL_H_H * h;
+        float[] pillPatch = new float[END_PILL_COLS * END_PILL_ROWS];
+        float[] bestPillPatch = new float[END_PILL_COLS * END_PILL_ROWS];
+        float[] pillDy = {-0.014f, -0.007f, 0f, 0.007f, 0.014f};
+        float[] pillDx = {-0.024f, -0.012f, 0f, 0.012f, 0.024f};
+
+        float bestPillNcc = -1f;
+        float bestX0 = 0f, bestY0 = 0f;
+        for (float dy : pillDy) {
+            float cy = (END_PILL_CY_H + dy) * h;
+            for (float dx : pillDx) {
+                float cx = w - (END_PILL_FROM_RIGHT_H + dx) * h;
+                float x0 = cx - pw * 0.5f;
+                float y0 = cy - ph * 0.5f;
+                sampleLuminancePatch(argb, w, h, x0, y0, pw, ph, END_PILL_COLS, END_PILL_ROWS, pillPatch);
+                float ncc = nccWithNormTemplate(pillPatch, END_PILL_NORM);
+                if (ncc > bestPillNcc) {
+                    bestPillNcc = ncc;
+                    bestX0 = x0;
+                    bestY0 = y0;
+                    System.arraycopy(pillPatch, 0, bestPillPatch, 0, pillPatch.length);
+                }
+            }
+        }
+        if (bestPillNcc < 0.72f) return false;
+
+        int ix0 = clamp((int) (bestX0 + pw * 0.06f), 0, w - 1);
+        int ix1 = clamp((int) (bestX0 + pw * 0.94f), 0, w);
+        int iy0 = clamp((int) (bestY0 + ph * 0.14f), 0, h - 1);
+        int iy1 = clamp((int) (bestY0 + ph * 0.86f), 0, h);
+        int totalPx = 0, whitePx = 0;
+        for (int y = iy0; y < iy1; y += 2) {
+            int rowOff = y * w;
+            for (int x = ix0; x < ix1; x += 2) {
+                int px = argb[rowOff + x];
+                int r = (px >> 16) & 0xff;
+                int g = (px >> 8) & 0xff;
+                int b = px & 0xff;
+                int mn = Math.min(r, Math.min(g, b));
+                int mx = Math.max(r, Math.max(g, b));
+                totalPx++;
+                if (mn > 200 && (mx - mn) < 35) whitePx++;
+            }
+        }
+        float whiteRatio = totalPx > 0 ? (whitePx / (float) totalPx) : 0f;
+        if (whiteRatio < 0.58f) return false;
+
+        double centerSum = 0.0;
+        int centerCnt = 0;
+        for (int r = 2; r < 8; r++) {
+            int rowOff = r * END_PILL_COLS;
+            for (int c = 4; c < 28; c++) {
+                centerSum += bestPillPatch[rowOff + c];
+                centerCnt++;
+            }
+        }
+        float centerMean = centerCnt > 0 ? (float) (centerSum / centerCnt) : 0f;
+
+        int ay = clamp(Math.round(bestY0 - ph * 0.25f), 0, h - 1);
+        int by = clamp(Math.round(bestY0 + ph * 1.25f), 0, h - 1);
+        double borderSum = 0.0;
+        int spanX = Math.max(1, (ix1 - 1) - ix0);
+        for (int i = 0; i < 16; i++) {
+            int sx = clamp(ix0 + Math.round((i / 15f) * spanX), 0, w - 1);
+            int pA = argb[ay * w + sx];
+            int pB = argb[by * w + sx];
+            float lumA = 0.299f * ((pA >> 16) & 0xff) + 0.587f * ((pA >> 8) & 0xff) + 0.114f * (pA & 0xff);
+            float lumB = 0.299f * ((pB >> 16) & 0xff) + 0.587f * ((pB >> 8) & 0xff) + 0.114f * (pB & 0xff);
+            borderSum += 0.5 * (lumA + lumB);
+        }
+        float borderDiff = centerMean - (float) (borderSum / 16.0);
+        if (borderDiff < 55f) return false;
+
+        float tw = END_TITLE_W_H * h;
+        float th = END_TITLE_H_H * h;
+        float[] titlePatch = new float[END_TITLE_COLS * END_TITLE_ROWS];
+        float[] titleDy = {-0.012f, 0f, 0.012f};
+        float[] titleDx = {-0.030f, -0.015f, 0f, 0.015f, 0.030f};
+        float bestTitleNcc = -1f;
+        for (float dy : titleDy) {
+            float cy = (END_TITLE_CY_H + dy) * h;
+            for (float dx : titleDx) {
+                float cx = (END_TITLE_FROM_LEFT_H + dx) * h;
+                sampleLuminancePatch(argb, w, h, cx - tw * 0.5f, cy - th * 0.5f, tw, th,
+                    END_TITLE_COLS, END_TITLE_ROWS, titlePatch);
+                float ncc = nccWithNormTemplate(titlePatch, END_TITLE_NORM);
+                if (ncc > bestTitleNcc) bestTitleNcc = ncc;
+            }
+        }
+        if (bestTitleNcc >= 0.52f) {
+            return true;
+        }
+        // Fallback for alternate failure titles (e.g. "撤离失败") or occluded top-left title
+        return bestPillNcc >= 0.84f && whiteRatio >= 0.68f && borderDiff >= 75f
+            && !detectEggHeistHud(argb, w, h) && locateMinimap(argb, w, h) == null;
     }
 
     /**

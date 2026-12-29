@@ -420,4 +420,77 @@ public final class VisionMatcherTest {
         assertFalse(VisionMatcher.detectFrameMotion(gA, gS));
         assertTrue(VisionMatcher.detectFrameMotion(gA, gM));
     }
+
+    private static void paintHexTemplate(int[] argb, int w, int h,
+                                         String hex, int cols, int rows,
+                                         float cx, float cy, float pw, float ph,
+                                         int darkR, int darkG, int darkB,
+                                         int lightR, int lightG, int lightB) {
+        float x0 = cx - pw * 0.5f;
+        float y0 = cy - ph * 0.5f;
+        int yStart = Math.max(0, (int) Math.floor(y0));
+        int yEnd = Math.min(h - 1, (int) Math.ceil(y0 + ph));
+        int xStart = Math.max(0, (int) Math.floor(x0));
+        int xEnd = Math.min(w - 1, (int) Math.ceil(x0 + pw));
+        for (int y = yStart; y <= yEnd; y++) {
+            int r = Math.max(0, Math.min(rows - 1, (int) (((y + 0.5f - y0) / ph) * rows)));
+            for (int x = xStart; x <= xEnd; x++) {
+                int c = Math.max(0, Math.min(cols - 1, (int) (((x + 0.5f - x0) / pw) * cols)));
+                float t = Character.digit(hex.charAt(r * cols + c), 16) / 15.0f;
+                int rr = Math.round(darkR + (lightR - darkR) * t);
+                int gg = Math.round(darkG + (lightG - darkG) * t);
+                int bb = Math.round(darkB + (lightB - darkB) * t);
+                argb[y * w + x] = 0xff000000 | (rr << 16) | (gg << 8) | bb;
+            }
+        }
+    }
+
+    @Test
+    public void detectsSettlementScreenAndRejectsGameplayOrBigMap() {
+        VisionMatcher matcher = new VisionMatcher(Collections.emptyList());
+        String pillHex =
+            "113677666667666667766777776664221adeeeeeeeeeeeeeeeeeeeeeeeeeeec2"
+            + "2e11feeeeeeeeeeeeeefeeeeeeeeeee298010eeeeeeee22bffee6eeeeeeeeeeb"
+            + "e19b0eeeeeefff5fbbc86eeeeeeeeeeee0501eeeeffffffffffd2ffeeeeeeeee"
+            + "a9100eeeffffffffffe2fffffeeeeeed1e11eefffffffffffffffffffeeeeee1"
+            + "1ceeeeefffffffffffffffffffeeeed4119cbbbbbbbbbbbbbbbbcccdddddca12";
+        String titleHex =
+            "02f0022222111222111f110005f0ffffeef11eff71eee1116efce32223f11f2f"
+            + "49f3fe01dffe96f3f9b11f2f9f826fb214e2de352ff11fbfffffffff14fff32f"
+            + "22711f8f3baca944ffe4fffefff11f2edf6f2fe3b7e243ffc4301f2f7f4f3f52"
+            + "13f11efffa111fef4f6fef2213e2ef3e7fe11fdd2833fe32effef22e12e21e12"
+            + "effffee68f61112e11111e1122222222";
+
+        int w = 960, h = 436;
+        int[] settle = new int[w * h];
+        Arrays.fill(settle, 0xff283446);
+        paintHexTemplate(settle, w, h, pillHex, 32, 10,
+                w - 0.2978f * h, 0.9066f * h, 0.3780f * h, 0.0722f * h,
+                40, 50, 62, 245, 245, 245);
+        paintHexTemplate(settle, w, h, titleHex, 24, 12,
+                0.2325f * h, 0.1409f * h, 0.2153f * h, 0.1031f * h,
+                40, 52, 70, 250, 224, 118);
+        assertTrue(matcher.detectMatchEndScreen(settle, w, h));
+
+        // Condition B: pill intact, top-left title occluded (no HUD, no minimap)
+        int[] settleOccluded = new int[w * h];
+        Arrays.fill(settleOccluded, 0xff283446);
+        paintHexTemplate(settleOccluded, w, h, pillHex, 32, 10,
+                w - 0.2978f * h, 0.9066f * h, 0.3780f * h, 0.0722f * h,
+                40, 50, 62, 245, 245, 245);
+        assertTrue(matcher.detectMatchEndScreen(settleOccluded, w, h));
+
+        // Normal gameplay frame & dungeon big-map fog frame must be rejected
+        int[] gameplay = new int[w * h];
+        for (int y = 0; y < h; y++) {
+            for (int x = 0; x < w; x++) {
+                gameplay[y * w + x] = (((x / 16) + (y / 16)) & 1) == 0 ? 0xff223344 : 0xffccddee;
+            }
+        }
+        assertFalse(matcher.detectMatchEndScreen(gameplay, w, h));
+
+        int[] bigMap = new int[w * h];
+        Arrays.fill(bigMap, 0xff46546a);
+        assertFalse(matcher.detectMatchEndScreen(bigMap, w, h));
+    }
 }
