@@ -112,6 +112,32 @@ final class VisionMatcher {
         }
     }
 
+    static final class MinimapPatch {
+        static final int RAD = 28;
+        static final int SIZE = RAD * 2 + 1;
+        final float[] lum;
+
+        MinimapPatch(float[] lum) {
+            this.lum = lum;
+        }
+    }
+
+    static final class OdomResult {
+        final float dxMap;
+        final float dyMap;
+        final float ncc;
+        final int validPairs;
+
+        OdomResult(float dxMap, float dyMap, float ncc, int validPairs) {
+            this.dxMap = dxMap;
+            this.dyMap = dyMap;
+            this.ncc = ncc;
+            this.validPairs = validPairs;
+        }
+    }
+
+    private static final int FLOOR_BFS_THRESH = 18;
+
     // 16x16 quantized (0..15) white-ness templates for the 3 top-right Egg Heist HUD icons (!, bag, compass).
     private static final String[] EGG_HUD_TMPL_HEX = {
         "111111111111111121111113642111211111113aed5322212111128c9da73112211127e828c8621111126ee629e882211125dfe53dfa9411114cffe45efd872113bfffd48eee982129ffffe7ceeeb8514dffffdaeeeed7723aefeea5deeed993137acddcdedddaa5111234679bcdcbc411111111223457411111111111111111",
@@ -247,6 +273,291 @@ final class VisionMatcher {
 
     boolean hasMap(int mapId) {
         return byId.containsKey(mapId);
+    }
+
+    boolean isFloor(int mapId, float mapX, float mapY) {
+        MapGrid mg = byId.get(mapId);
+        if (mg == null) return false;
+        int ix = clamp(Math.round(mapX / GRID_TO_MAP), 0, GRID_SIZE - 1);
+        int iy = clamp(Math.round(mapY / GRID_TO_MAP), 0, GRID_SIZE - 1);
+        return (mg.lum512[iy * GRID_SIZE + ix] & 0xff) >= FLOOR_BFS_THRESH;
+    }
+
+    static MinimapPatch sampleMinimapPatch(int[] argb, int w, int h, float cx, float cy) {
+        if (argb == null || w <= h || h < 180) return null;
+        float scMini = h / MINIMAP_SCALE_DIVISOR;
+        float stepPx = scMini * GRID_TO_MAP;
+        if (stepPx <= 0.05f) return null;
+        int sz = MinimapPatch.SIZE;
+        int rad = MinimapPatch.RAD;
+        float[] lum = new float[sz * sz];
+        for (int gy = -rad; gy <= rad; gy++) {
+            int sy = Math.round(cy + gy * stepPx);
+            int dstRow = (gy + rad) * sz;
+            if (sy < 0 || sy >= h) {
+                Arrays.fill(lum, dstRow, dstRow + sz, Float.NaN);
+                continue;
+            }
+            int srcRow = sy * w;
+            for (int gx = -rad; gx <= rad; gx++) {
+                int sx = Math.round(cx + gx * stepPx);
+                if (sx < 0 || sx >= w) {
+                    lum[dstRow + gx + rad] = Float.NaN;
+                } else {
+                    int px = argb[srcRow + sx];
+                    int r = (px >> 16) & 0xff;
+                    int g = (px >> 8) & 0xff;
+                    int b = px & 0xff;
+                    lum[dstRow + gx + rad] = 0.299f * r + 0.587f * g + 0.114f * b;
+                }
+            }
+        }
+        return new MinimapPatch(lum);
+    }
+
+    private static float evalOdomNcc(float[] prev, float[] curr, int dxG, int dyG, int sampleStep, int[] outPairs) {
+        final int rad = MinimapPatch.RAD;
+        final int sz = MinimapPatch.SIZE;
+        final int rMinSq = 9 * 9;
+        final int rMaxSq = 26 * 26;
+        double sP = 0.0, sC = 0.0, sPP = 0.0, sCC = 0.0, sPC = 0.0;
+        int n = 0;
+        for (int v = -26; v <= 26; v += sampleStep) {
+            int pv = v + dyG;
+            int pv2 = pv * pv;
+            if (pv < -26 || pv > 26) continue;
+            int v2 = v * v;
+            int cRow = (v + rad) * sz;
+            int pRow = (pv + rad) * sz;
+            for (int u = -26; u <= 26; u += sampleStep) {
+                int r2c = u * u + v2;
+                if (r2c <= rMinSq || r2c > rMaxSq) continue;
+                int pu = u + dxG;
+                if (pu < -26 || pu > 26) continue;
+                int r2p = pu * pu + pv2;
+                if (r2p <= rMinSq || r2p > rMaxSq) continue;
+                float cp = curr[cRow + u + rad];
+                float pp = prev[pRow + pu + rad];
+                if (Float.isNaN(cp) || Float.isNaN(pp)) continue;
+                sC += cp;
+                sP += pp;
+                sCC += cp * cp;
+                sPP += pp * pp;
+                sPC += pp * cp;
+                n++;
+            }
+        }
+        outPairs[0] = n;
+        if (n < 32) return -1f;
+        double varC = sCC - (sC * sC) / n;
+        double varP = sPP - (sP * sP) / n;
+        double denom = Math.sqrt(Math.max(0.0, varC) * Math.max(0.0, varP));
+        if (denom < 1e-2) return -1f;
+        return (float) ((sPC - (sP * sC) / n) / denom);
+    }
+
+    /**
+     * Estimate player displacement between two consecutive North-Up minimap frames.
+     * Sign convention: walking (+dx, +dy) shifts minimap terrain by (-dx, -dy),
+     * so curr[u, v] correlates with prev[u + dx, v + dy].
+     */
+    static OdomResult estimateMinimapDisplacement(MinimapPatch prev, MinimapPatch curr) {
+        if (prev == null || curr == null || prev.lum == null || curr.lum == null) return null;
+        int[] pairs = new int[1];
+        float bestNcc = -1f;
+        int bestDx = 0, bestDy = 0;
+        for (int dyG = -14; dyG <= 14; dyG += 2) {
+            for (int dxG = -14; dxG <= 14; dxG += 2) {
+                float ncc = evalOdomNcc(prev.lum, curr.lum, dxG, dyG, 2, pairs);
+                if (ncc > bestNcc) {
+                    bestNcc = ncc;
+                    bestDx = dxG;
+                    bestDy = dyG;
+                }
+            }
+        }
+        if (bestNcc <= -1f) return null;
+        int cDx = bestDx, cDy = bestDy;
+        bestNcc = -1f;
+        int bestPairs = 0;
+        for (int dyG = cDy - 2; dyG <= cDy + 2; dyG++) {
+            for (int dxG = cDx - 2; dxG <= cDx + 2; dxG++) {
+                float ncc = evalOdomNcc(prev.lum, curr.lum, dxG, dyG, 1, pairs);
+                if (ncc > bestNcc) {
+                    bestNcc = ncc;
+                    bestDx = dxG;
+                    bestDy = dyG;
+                    bestPairs = pairs[0];
+                }
+            }
+        }
+        if (bestNcc <= -1f) return null;
+        return new OdomResult(bestDx * GRID_TO_MAP, bestDy * GRID_TO_MAP, bestNcc, bestPairs);
+    }
+
+    /**
+     * Pure local tracking strictly restricted to floor cells reachable from (anchorMapX, anchorMapY)
+     * via leak-proof 8-neighbor BFS within maxWalkPx. Never jumps across walls or teleports globally.
+     */
+    TrackResult trackMinimapConnected(int mapId, int[] argb, int w, int h, float cx, float cy,
+                                      float anchorMapX, float anchorMapY,
+                                      float predMapX, float predMapY,
+                                      boolean hasPred, float maxWalkPx) {
+        MapGrid mg = byId.get(mapId);
+        if (mg == null) return null;
+        RingSample ring = sampleMinimapRing(argb, w, h, cx, cy);
+        if (ring == null) return null;
+
+        int startGx = clamp(Math.round(anchorMapX / GRID_TO_MAP), 0, GRID_SIZE - 1);
+        int startGy = clamp(Math.round(anchorMapY / GRID_TO_MAP), 0, GRID_SIZE - 1);
+        if ((mg.lum512[startGy * GRID_SIZE + startGx] & 0xff) < FLOOR_BFS_THRESH) {
+            int snapX = startGx, snapY = startGy;
+            int bestD2 = Integer.MAX_VALUE;
+            for (int oy = -4; oy <= 4; oy++) {
+                int ny = startGy + oy;
+                if (ny < 0 || ny >= GRID_SIZE) continue;
+                int rowOff = ny * GRID_SIZE;
+                for (int ox = -4; ox <= 4; ox++) {
+                    int nx = startGx + ox;
+                    if (nx < 0 || nx >= GRID_SIZE) continue;
+                    if ((mg.lum512[rowOff + nx] & 0xff) >= FLOOR_BFS_THRESH) {
+                        int d2 = ox * ox + oy * oy;
+                        if (d2 < bestD2) {
+                            bestD2 = d2;
+                            snapX = nx;
+                            snapY = ny;
+                        }
+                    }
+                }
+            }
+            if (bestD2 == Integer.MAX_VALUE) return null;
+            startGx = snapX;
+            startGy = snapY;
+        }
+
+        int maxWalkG = clamp(Math.round(maxWalkPx / GRID_TO_MAP), 10, 48);
+        int minX = Math.max(0, startGx - maxWalkG);
+        int maxX = Math.min(GRID_SIZE - 1, startGx + maxWalkG);
+        int minY = Math.max(0, startGy - maxWalkG);
+        int maxY = Math.min(GRID_SIZE - 1, startGy + maxWalkG);
+        int bw = maxX - minX + 1;
+        int bh = maxY - minY + 1;
+
+        short[] dist = new short[bw * bh];
+        Arrays.fill(dist, (short) -1);
+        int[] queue = new int[bw * bh];
+        int head = 0, tail = 0;
+
+        int sIdx = (startGy - minY) * bw + (startGx - minX);
+        dist[sIdx] = 0;
+        queue[tail++] = sIdx;
+
+        final int[] dxs = {1, -1, 0, 0, 1, 1, -1, -1};
+        final int[] dys = {0, 0, 1, -1, 1, -1, 1, -1};
+        while (head < tail) {
+            int cur = queue[head++];
+            short cd = dist[cur];
+            if (cd >= maxWalkG) continue;
+            int lx = cur % bw;
+            int ly = cur / bw;
+            int gx = minX + lx;
+            int gy = minY + ly;
+            for (int k = 0; k < 8; k++) {
+                int dx = dxs[k], dy = dys[k];
+                int nlx = lx + dx, nly = ly + dy;
+                if (nlx < 0 || nlx >= bw || nly < 0 || nly >= bh) continue;
+                int nIdx = nly * bw + nlx;
+                if (dist[nIdx] >= 0) continue;
+                int ngx = gx + dx, ngy = gy + dy;
+                if ((mg.lum512[ngy * GRID_SIZE + ngx] & 0xff) < FLOOR_BFS_THRESH) continue;
+                // Strictly prevent diagonal leaks through touching wall corners.
+                if (k >= 4) {
+                    if ((mg.lum512[gy * GRID_SIZE + ngx] & 0xff) < FLOOR_BFS_THRESH
+                        || (mg.lum512[ngy * GRID_SIZE + gx] & 0xff) < FLOOR_BFS_THRESH) {
+                        continue;
+                    }
+                }
+                dist[nIdx] = (short) (cd + 1);
+                queue[tail++] = nIdx;
+            }
+        }
+
+        float priorGx = hasPred ? (predMapX / GRID_TO_MAP) : startGx;
+        float priorGy = hasPred ? (predMapY / GRID_TO_MAP) : startGy;
+        float priorDenom = hasPred ? 10f : Math.max(8f, maxWalkG);
+        float walkDenom = Math.max(1f, maxWalkG);
+
+        float bestPen = -9f;
+        float bestRawNcc = -1f;
+        float bestGx = startGx;
+        float bestGy = startGy;
+
+        for (int ly = 0; ly < bh; ly++) {
+            int gy = minY + ly;
+            boolean evenY = (gy & 1) == 0;
+            int rowOff = ly * bw;
+            for (int lx = 0; lx < bw; lx++) {
+                int gx = minX + lx;
+                if (!evenY || (gx & 1) != 0) continue;
+                short cd = dist[rowOff + lx];
+                if (cd < 0) continue;
+                float ncc = evalRingNcc(mg.lum512, gx, gy, ring);
+                float dPrior = (float) Math.hypot(gx - priorGx, gy - priorGy) / priorDenom;
+                float dWalk = cd / walkDenom;
+                float pen = ncc - (hasPred ? 0.08f * Math.min(4f, dPrior * dPrior) : 0.06f * dWalk * dWalk)
+                    - 0.04f * dWalk * dWalk;
+                if (pen > bestPen) {
+                    bestPen = pen;
+                    bestRawNcc = ncc;
+                    bestGx = gx;
+                    bestGy = gy;
+                }
+            }
+        }
+
+        int pgx = Math.round(priorGx), pgy = Math.round(priorGy);
+        if (pgx >= minX && pgx <= maxX && pgy >= minY && pgy <= maxY) {
+            short cd = dist[(pgy - minY) * bw + (pgx - minX)];
+            if (cd >= 0) {
+                float ncc = evalRingNcc(mg.lum512, pgx, pgy, ring);
+                float dPrior = (float) Math.hypot(pgx - priorGx, pgy - priorGy) / priorDenom;
+                float dWalk = cd / walkDenom;
+                float pen = ncc - (hasPred ? 0.08f * Math.min(4f, dPrior * dPrior) : 0.06f * dWalk * dWalk)
+                    - 0.04f * dWalk * dWalk;
+                if (pen > bestPen) {
+                    bestPen = pen;
+                    bestRawNcc = ncc;
+                    bestGx = pgx;
+                    bestGy = pgy;
+                }
+            }
+        }
+
+        int cGx = Math.round(bestGx), cGy = Math.round(bestGy);
+        for (int oy = -2; oy <= 2; oy++) {
+            int gy = cGy + oy;
+            if (gy < minY || gy > maxY) continue;
+            int rowOff = (gy - minY) * bw;
+            for (int ox = -2; ox <= 2; ox++) {
+                int gx = cGx + ox;
+                if (gx < minX || gx > maxX) continue;
+                short cd = dist[rowOff + (gx - minX)];
+                if (cd < 0) continue;
+                float ncc = evalRingNcc(mg.lum512, gx, gy, ring);
+                float dPrior = (float) Math.hypot(gx - priorGx, gy - priorGy) / priorDenom;
+                float dWalk = cd / walkDenom;
+                float pen = ncc - (hasPred ? 0.08f * Math.min(4f, dPrior * dPrior) : 0.06f * dWalk * dWalk)
+                    - 0.04f * dWalk * dWalk;
+                if (pen > bestPen) {
+                    bestPen = pen;
+                    bestRawNcc = ncc;
+                    bestGx = gx;
+                    bestGy = gy;
+                }
+            }
+        }
+        if (bestRawNcc <= -1f) return null;
+        return new TrackResult(bestGx * GRID_TO_MAP, bestGy * GRID_TO_MAP, bestRawNcc, false, 0f);
     }
 
     static float frameRgbStd(int[] argb, int w, int h, int strideStep) {

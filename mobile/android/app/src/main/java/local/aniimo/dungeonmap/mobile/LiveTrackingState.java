@@ -33,6 +33,7 @@ final class LiveTrackingState {
         final String statusHint;
         final boolean gameActive;
         final boolean standby;
+        final float[] trailPoints;
 
         Snapshot(boolean captureActive, int matchedMapId, boolean hasPosition,
                  float playerX, float playerY, float headingDeg, float confidence,
@@ -41,7 +42,7 @@ final class LiveTrackingState {
                  DynamicRouter.Plan plan, Set<Integer> visitedRooms, String statusHint) {
             this(captureActive, matchedMapId, hasPosition, playerX, playerY, headingDeg, confidence,
                     remainSec, tideSec, coins, coinGoal, forceExtract, minimapOccluded,
-                    plan, visitedRooms, statusHint, false, false);
+                    plan, visitedRooms, statusHint, false, false, null);
         }
 
         Snapshot(boolean captureActive, int matchedMapId, boolean hasPosition,
@@ -50,6 +51,17 @@ final class LiveTrackingState {
                  boolean forceExtract, boolean minimapOccluded,
                  DynamicRouter.Plan plan, Set<Integer> visitedRooms, String statusHint,
                  boolean gameActive, boolean standby) {
+            this(captureActive, matchedMapId, hasPosition, playerX, playerY, headingDeg, confidence,
+                    remainSec, tideSec, coins, coinGoal, forceExtract, minimapOccluded,
+                    plan, visitedRooms, statusHint, gameActive, standby, null);
+        }
+
+        Snapshot(boolean captureActive, int matchedMapId, boolean hasPosition,
+                 float playerX, float playerY, float headingDeg, float confidence,
+                 int remainSec, int tideSec, int coins, int coinGoal,
+                 boolean forceExtract, boolean minimapOccluded,
+                 DynamicRouter.Plan plan, Set<Integer> visitedRooms, String statusHint,
+                 boolean gameActive, boolean standby, float[] trailPoints) {
             this.captureActive = captureActive;
             this.matchedMapId = matchedMapId;
             this.hasPosition = hasPosition;
@@ -70,11 +82,14 @@ final class LiveTrackingState {
             this.statusHint = statusHint == null ? "" : statusHint;
             this.gameActive = gameActive;
             this.standby = standby;
+            this.trailPoints = (trailPoints == null || trailPoints.length == 0)
+                    ? new float[0]
+                    : trailPoints.clone();
         }
 
         static Snapshot inactive() {
             return new Snapshot(false, -1, false, 0f, 0f, 0f, 0f,
-                    -1, -1, -1, 300000, false, false, null, null, "", false, false);
+                    -1, -1, -1, 300000, false, false, null, null, "", false, false, null);
         }
     }
 
@@ -89,6 +104,7 @@ final class LiveTrackingState {
     private static volatile boolean forceExtractFlag = false;
     private static volatile Runnable forceReplanCallback = null;
     private static volatile java.util.function.IntConsumer manualMapCallback = null;
+    private static volatile Runnable relocateCallback = null;
     private static volatile long suppressMotionUntilMs = 0L;
     private static volatile boolean resetMotionRef = false;
 
@@ -138,6 +154,17 @@ final class LiveTrackingState {
         }
     }
 
+    static void setRelocateCallback(Runnable cb) {
+        relocateCallback = cb;
+    }
+
+    static void requestGlobalRelocate() {
+        Runnable cb = relocateCallback;
+        if (cb != null && current.captureActive) {
+            cb.run();
+        }
+    }
+
     static boolean isForceExtract() {
         return forceExtractFlag;
     }
@@ -151,7 +178,7 @@ final class LiveTrackingState {
                     s.playerX, s.playerY, s.headingDeg, s.confidence,
                     s.remainSec, s.tideSec, s.coins, s.coinGoal,
                     forceExtractFlag, s.minimapOccluded, s.plan, s.visitedRooms, s.statusHint,
-                    s.gameActive, s.standby
+                    s.gameActive, s.standby, s.trailPoints
             ));
             Runnable cb = forceReplanCallback;
             if (cb != null) cb.run();
@@ -166,7 +193,7 @@ final class LiveTrackingState {
                 s.playerX, s.playerY, s.headingDeg, s.confidence,
                 s.remainSec, s.tideSec, s.coins, s.coinGoal,
                 s.forceExtract, s.minimapOccluded, s.plan, s.visitedRooms, s.statusHint,
-                active, s.standby
+                active, s.standby, s.trailPoints
         ));
     }
 
@@ -203,6 +230,7 @@ final class LiveTrackingState {
         forceExtractFlag = false;
         forceReplanCallback = null;
         manualMapCallback = null;
+        relocateCallback = null;
         publish(Snapshot.inactive());
     }
 

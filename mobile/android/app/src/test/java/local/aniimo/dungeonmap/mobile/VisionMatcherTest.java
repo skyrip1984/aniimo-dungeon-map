@@ -493,4 +493,83 @@ public final class VisionMatcherTest {
         Arrays.fill(bigMap, 0xff46546a);
         assertFalse(matcher.detectMatchEndScreen(bigMap, w, h));
     }
+
+    @Test
+    public void estimatesMinimapFrameDisplacementAccurately() {
+        byte[] grid = new byte[512 * 512];
+        paintDistinctRoom(grid, 250, 250);
+        // Add asymmetric side corridor extending east & south for unambiguous displacement
+        for (int y = 240; y <= 260; y++) {
+            for (int x = 250; x <= 310; x++) grid[y * 512 + x] = (byte) 195;
+        }
+        for (int y = 250; y <= 300; y++) {
+            for (int x = 268; x <= 286; x++) grid[y * 512 + x] = (byte) 195;
+        }
+        int[] f1 = renderMinimapFrame(grid, 250, 250);
+        int[] f2 = renderMinimapFrame(grid, 256, 254); // walked +6g east (+24 map px), +4g south (+16 map px)
+        // Paint bright yellow player arrow pointing different directions in each frame
+        int w = 1584, h = 720;
+        for (int dy = -6; dy <= 6; dy++) {
+            for (int dx = -6; dx <= 6; dx++) {
+                if (dx >= -2 && dy >= -2) f1[(112 + dy) * w + (196 + dx)] = 0xfff8e040;
+                if (dx <= 2 && dy <= 2) f2[(112 + dy) * w + (196 + dx)] = 0xfff8e040;
+            }
+        }
+        VisionMatcher.MinimapPatch p1 = VisionMatcher.sampleMinimapPatch(f1, w, h, 196f, 112f);
+        VisionMatcher.MinimapPatch p2 = VisionMatcher.sampleMinimapPatch(f2, w, h, 196f, 112f);
+        VisionMatcher.OdomResult odom = VisionMatcher.estimateMinimapDisplacement(p1, p2);
+        assertNotNull(odom);
+        assertTrue("Expected high odometry NCC, got " + odom.ncc, odom.ncc > 0.85f);
+        assertTrue("Expected plenty of valid pairs, got " + odom.validPairs, odom.validPairs >= 240);
+        assertEquals(24f, odom.dxMap, 4.5f);
+        assertEquals(16f, odom.dyMap, 4.5f);
+    }
+
+    @Test
+    public void connectedLocalTrackingNeverJumpsAcrossWallToIdenticalRoom() {
+        byte[] grid = new byte[512 * 512];
+        // Two identical rooms separated by a solid dark wall (only 6 grid cells = 24 map px thick!)
+        paintDistinctRoom(grid, 200, 200);
+        paintDistinctRoom(grid, 262, 200); // centers 62g = 248px apart; walls 6g apart (disconnected!)
+        VisionMatcher.MapGrid mg = new VisionMatcher.MapGrid(
+                20080, grid, 200 * 4f, 200 * 4f, 262 * 4f, 200 * 4f, new float[]{200, 200, 1800, 1800});
+        VisionMatcher matcher = new VisionMatcher(Collections.singletonList(mg));
+
+        // Even if rendered frame is centered on the OTHER identical room (262, 200) and
+        // prediction points inside it, BFS from (200, 200) stops at the wall and refuses to hop!
+        int[] argb = renderMinimapFrame(grid, 262, 200);
+        VisionMatcher.TrackResult tr = matcher.trackMinimapConnected(
+                20080, argb, 1584, 720, 196f, 112f,
+                200 * 4f, 200 * 4f,
+                262 * 4f, 200 * 4f, true, 184f);
+        assertNotNull(tr);
+        assertTrue("Must stay inside room A (< 232*4), got x=" + tr.mapX, tr.mapX < 232 * 4f);
+    }
+
+    @Test
+    public void connectedLocalTrackingFollowsOdometryInsideSymmetricCorridor() {
+        byte[] grid = new byte[512 * 512];
+        // Long periodic corridor repeating every 13g (= 52 map px)
+        for (int y = 140; y <= 260; y++) {
+            for (int x = 135; x <= 320; x++) {
+                int lx = Math.floorMod(x - 200, 13);
+                boolean pillar = (lx >= 2 && lx <= 4 && Math.abs(y - 200) <= 5);
+                boolean band = Math.abs(y - 200) <= 14;
+                grid[y * 512 + x] = (byte) (pillar ? 10 : (band ? 200 : 10));
+            }
+        }
+        VisionMatcher.MapGrid mg = new VisionMatcher.MapGrid(
+                20080, grid, 200 * 4f, 200 * 4f, 265 * 4f, 200 * 4f, new float[]{200, 200, 1800, 1800});
+        VisionMatcher matcher = new VisionMatcher(Collections.singletonList(mg));
+
+        // Player walked 1 motif period (+13g = +52px) down the corridor; odometry predicts (213*4, 200*4).
+        int[] argb = renderMinimapFrame(grid, 213, 200);
+        VisionMatcher.TrackResult tr = matcher.trackMinimapConnected(
+                20080, argb, 1584, 720, 196f, 112f,
+                200 * 4f, 200 * 4f,
+                213 * 4f, 200 * 4f, true, 120f);
+        assertNotNull(tr);
+        assertEquals(213 * 4f, tr.mapX, 8f);
+        assertEquals(200 * 4f, tr.mapY, 8f);
+    }
 }

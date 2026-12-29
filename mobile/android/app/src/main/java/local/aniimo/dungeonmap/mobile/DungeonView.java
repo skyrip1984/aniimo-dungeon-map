@@ -51,6 +51,7 @@ final class DungeonView extends View {
     private final float[] placedEdgeX = new float[24];
     private final float[] placedEdgeY = new float[24];
     private final PathEffect pinDash;
+    private final PathEffect trailDash;
     private final float dp1, dp2, dp3, dp4, dp5, dp8, dp9, dp11, dp12, dp13, dp16, dp17, dp18, dp23, dp26, dp35, dp48;
     private final ScaleGestureDetector zoom;
 
@@ -91,6 +92,7 @@ final class DungeonView extends View {
         dp35 = Ui.dp(c, 35);
         dp48 = Ui.dp(c, 48);
         pinDash = new DashPathEffect(new float[]{dp2, dp2}, 0);
+        trailDash = new DashPathEffect(new float[]{dp4, dp3}, 0);
 
         routePaint.setStyle(Paint.Style.STROKE);
         routePaint.setStrokeJoin(Paint.Join.ROUND);
@@ -350,6 +352,25 @@ final class DungeonView extends View {
         }
 
         paintEdgeIndicators(c, difficulty, supplements);
+
+        if (liveSnapshot.matchedMapId == map.id && liveSnapshot.trailPoints != null
+            && liveSnapshot.trailPoints.length >= 4) {
+            float[] tp = liveSnapshot.trailPoints;
+            routePath.reset();
+            routePath.moveTo(tx + tp[0] * scale, ty + tp[1] * scale);
+            for (int i = 2; i < tp.length; i += 2) {
+                routePath.lineTo(tx + tp[i] * scale, ty + tp[i + 1] * scale);
+            }
+            playerPaint.setStyle(Paint.Style.STROKE);
+            playerPaint.setStrokeCap(Paint.Cap.ROUND);
+            playerPaint.setStrokeJoin(Paint.Join.ROUND);
+            playerPaint.setStrokeWidth(dp2);
+            playerPaint.setPathEffect(trailDash);
+            playerPaint.setColor(0x993df5ff);
+            c.drawPath(routePath, playerPaint);
+            playerPaint.setPathEffect(null);
+            playerPaint.setStyle(Paint.Style.FILL);
+        }
 
         if (liveSnapshot.hasPosition && liveSnapshot.matchedMapId == map.id) {
             paintPlayerMarker(c, liveSnapshot.playerX, liveSnapshot.playerY, liveSnapshot.headingDeg);

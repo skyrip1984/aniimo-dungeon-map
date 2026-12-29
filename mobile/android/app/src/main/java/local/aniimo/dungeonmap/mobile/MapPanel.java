@@ -397,9 +397,15 @@ final class MapPanel extends FrameLayout {
         liveStatusText.setSingleLine(true);
         liveStrip.addView(liveStatusText, new LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, -1));
 
-        recenterBtn = toolText(c, "◎", "回到当前人物位置并恢复跟随");
+        recenterBtn = toolText(c, "◎", "单击回到当前人物位置，长按全图重定位");
         recenterBtn.setTextSize(14);
         recenterBtn.setOnClickListener(v -> map.recenterOnPlayer());
+        recenterBtn.setOnLongClickListener(v -> {
+            v.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
+            LiveTrackingState.requestGlobalRelocate();
+            android.widget.Toast.makeText(c, "正在全图重定位当前地宫…", android.widget.Toast.LENGTH_SHORT).show();
+            return true;
+        });
         liveStrip.addView(recenterBtn, new LinearLayout.LayoutParams(Ui.dp(c, 26), Ui.dp(c, 24)));
 
         extractBtn = toolText(c, "撤离", "切换强制撤离路线");

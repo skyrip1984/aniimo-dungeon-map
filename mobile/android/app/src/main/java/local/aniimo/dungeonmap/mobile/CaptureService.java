@@ -91,8 +91,10 @@ public final class CaptureService extends Service {
     private float lastAnchorX = -1f, lastAnchorY = -1f;
     private int matchEndStreak = 0;
     private long lastGoodTrackMs = 0L;
-    private float pendingGlobalX = -1f, pendingGlobalY = -1f;
-    private int pendingGlobalStreak = 0;
+    private VisionMatcher.MinimapPatch prevMiniPatch = null;
+    private long prevMiniPatchMs = 0L;
+    private final java.util.ArrayList<Float> trailPoints = new java.util.ArrayList<>();
+    private volatile boolean manualRelocateRequested = false;
     private final Set<Integer> visitedRooms = new HashSet<>();
     private boolean keyUsed = false;
     private int lastRemainSec = -1;
@@ -248,9 +250,10 @@ public final class CaptureService extends Service {
             lastLoggedStage = "";
             matchEndStreak = 0;
             lastGoodTrackMs = 0L;
-            pendingGlobalX = -1f;
-            pendingGlobalY = -1f;
-            pendingGlobalStreak = 0;
+            prevMiniPatch = null;
+            prevMiniPatchMs = 0L;
+            trailPoints.clear();
+            manualRelocateRequested = false;
             standbyMode = false;
             standbyEnteredAtMs = 0L;
             LiveTrackingState.setForceReplanCallback(() -> {
@@ -264,6 +267,9 @@ public final class CaptureService extends Service {
                 if (h != null && !stopping) {
                     h.post(() -> applyMatchedMap(mapId, false, true, SystemClock.elapsedRealtime()));
                 }
+            });
+            LiveTrackingState.setRelocateCallback(() -> {
+                manualRelocateRequested = true;
             });
             LiveTrackingState.publish(new LiveTrackingState.Snapshot(
                     true, matchedMapId, false, 0f, 0f, 0f, 0f,
@@ -429,6 +435,10 @@ public final class CaptureService extends Service {
                     matchEndStreak = 0;
                     mapLockedByVision = false;
                     hasPosition = false;
+                    prevMiniPatch = null;
+                    prevMiniPatchMs = 0L;
+                    trailPoints.clear();
+                    manualRelocateRequested = false;
                     android.util.Log.i("AniimoCapture", "Detected Egg Heist HUD — waking up from standby");
                     mainHandler.post(() -> Toast.makeText(
                             CaptureService.this, "已进入摸蛋玩法，自动恢复识图追踪", Toast.LENGTH_SHORT).show());
@@ -622,6 +632,9 @@ public final class CaptureService extends Service {
                     lastNcc = miniMatch.ncc;
                     lastTrackGlobal = false;
                     lowNccStreak = 0;
+                    prevMiniPatch = VisionMatcher.sampleMinimapPatch(argb, w, h, anchor.cx, anchor.cy);
+                    prevMiniPatchMs = nowMs;
+                    recordTrailPoint(playerX, playerY);
                     lastDiagStage = "mini_lock:" + miniMatch.mapId;
                     maybeLogDiag(nowMs);
                     checkVisitedRooms();
@@ -664,7 +677,9 @@ public final class CaptureService extends Service {
                 lastNcc = tr.ncc;
                 lastTrackGlobal = tr.global;
                 lowNccStreak = 0;
-                pendingGlobalStreak = 0;
+                prevMiniPatch = VisionMatcher.sampleMinimapPatch(argb, w, h, anchor.cx, anchor.cy);
+                prevMiniPatchMs = nowMs;
+                recordTrailPoint(playerX, playerY);
                 lastDiagStage = (tr.global ? "init_g:" : "init:") + matchedMapId;
                 maybeLogDiag(nowMs);
                 checkVisitedRooms();
@@ -682,95 +697,101 @@ public final class CaptureService extends Service {
             return;
         }
 
-        float dtSec = lastGoodTrackMs > 0L
-                ? Math.max(0.5f, Math.min(4.0f, (nowMs - lastGoodTrackMs) / 1000f))
-                : 1.0f;
-        float maxMovePx = 42f + 52f * dtSec;
-
-        if (lowNccStreak < 5) {
-            // Stay strictly local with quadratic motion prior; hold last position on brief glitches.
-            tr = matcher.trackMinimap(matchedMapId, argb, w, h, anchor.cx, anchor.cy, playerX, playerY, maxMovePx, false);
-            boolean wallHop = false;
-            if (tr != null) {
-                float stepDist = (float) Math.hypot(tr.mapX - playerX, tr.mapY - playerY);
-                if (stepDist > 68f && dtSec < 1.8f && tr.ncc < 0.62f) {
-                    wallHop = true;
-                }
-            }
-            if (tr != null && tr.ncc >= 0.42f && !wallHop) {
-                playerX = playerX * (1f - SMOOTH_ALPHA) + tr.mapX * SMOOTH_ALPHA;
-                playerY = playerY * (1f - SMOOTH_ALPHA) + tr.mapY * SMOOTH_ALPHA;
-                lastGoodTrackMs = nowMs;
-                lastNcc = tr.ncc;
-                lastTrackGlobal = false;
-                lowNccStreak = 0;
-                pendingGlobalStreak = 0;
-                lastDiagStage = "tracking:" + matchedMapId;
-                maybeLogDiag(nowMs);
-                checkVisitedRooms();
-                replanAndPublish();
-            } else {
-                lowNccStreak++;
-                float bestWeak = tr != null ? tr.ncc : 0f;
-                lastNcc = bestWeak;
-                lastTrackGlobal = false;
-                lastDiagStage = wallHop ? "hold_hop" : "weak_ncc";
-                maybeLogDiag(nowMs);
-                if (overlayOverMini && lowNccStreak >= 3) {
-                    publishCurrent(true, "小地图可能被遮挡，请微调浮窗");
-                } else {
-                    publishCurrent(false, "定位信号弱(匹配度" + Math.round(bestWeak * 100f) + "%)，保持当前位置");
-                }
-            }
-            return;
-        }
-
-        // Prolonged tracking loss (>= 5 frames): run global search with nearest-peak tie-breaking.
-        tr = matcher.trackMinimap(matchedMapId, argb, w, h, anchor.cx, anchor.cy, playerX, playerY, maxMovePx, true);
-        if (tr != null) {
-            float jumpDist = (float) Math.hypot(tr.mapX - playerX, tr.mapY - playerY);
-            boolean accept = false;
-            if (jumpDist <= 140f) {
-                accept = true;
-            } else if (tr.ncc >= 0.60f) {
-                if (pendingGlobalStreak > 0
-                        && Math.hypot(tr.mapX - pendingGlobalX, tr.mapY - pendingGlobalY) <= 64f) {
-                    pendingGlobalStreak++;
-                } else {
-                    pendingGlobalX = tr.mapX;
-                    pendingGlobalY = tr.mapY;
-                    pendingGlobalStreak = 1;
-                }
-                if ((pendingGlobalStreak >= 2 && tr.margin >= 0.05f)
-                        || (pendingGlobalStreak >= 3 && tr.ncc >= 0.68f)) {
-                    accept = true;
-                }
-            }
-            if (accept) {
+        // Manual one-shot global relocation triggered ONLY by long-pressing ◎
+        if (manualRelocateRequested) {
+            manualRelocateRequested = false;
+            tr = matcher.trackMinimap(matchedMapId, argb, w, h, anchor.cx, anchor.cy, -1f, -1f, 96f, true);
+            if (tr != null && tr.ncc >= 0.48f) {
                 playerX = tr.mapX;
                 playerY = tr.mapY;
                 lastGoodTrackMs = nowMs;
                 lastNcc = tr.ncc;
                 lastTrackGlobal = true;
                 lowNccStreak = 0;
-                pendingGlobalStreak = 0;
-                lastDiagStage = "tracking_g:" + matchedMapId;
+                prevMiniPatch = VisionMatcher.sampleMinimapPatch(argb, w, h, anchor.cx, anchor.cy);
+                prevMiniPatchMs = nowMs;
+                trailPoints.clear();
+                recordTrailPoint(playerX, playerY);
+                lastDiagStage = "relocate:" + matchedMapId;
                 maybeLogDiag(nowMs);
                 checkVisitedRooms();
                 replanAndPublish();
-                return;
+                mainHandler.post(() -> Toast.makeText(
+                        CaptureService.this, "已重定位到当前位置", Toast.LENGTH_SHORT).show());
+            } else {
+                mainHandler.post(() -> Toast.makeText(
+                        CaptureService.this, "暂未匹配到明确路口，请移动后长按 ◎ 重试", Toast.LENGTH_SHORT).show());
             }
+            return;
         }
+
+        // Visual odometry between consecutive North-Up minimap frames
+        VisionMatcher.MinimapPatch currPatch = VisionMatcher.sampleMinimapPatch(argb, w, h, anchor.cx, anchor.cy);
+        VisionMatcher.OdomResult odom = null;
+        if (prevMiniPatch != null && currPatch != null && (nowMs - prevMiniPatchMs) <= 2200L) {
+            odom = VisionMatcher.estimateMinimapDisplacement(prevMiniPatch, currPatch);
+        }
+        boolean hasOdom = odom != null && odom.ncc >= 0.60f && odom.validPairs >= 240;
+        if (currPatch != null) {
+            prevMiniPatch = currPatch;
+            prevMiniPatchMs = nowMs;
+        }
+
+        // Strictly local floor-connected tracking around current trajectory (no automatic global jumps!)
+        float dtSec = lastGoodTrackMs > 0L
+                ? Math.max(0.5f, Math.min(6.0f, (nowMs - lastGoodTrackMs) / 1000f))
+                : 1.0f;
+        float maxWalkPx = Math.min(184f, 44f + 46f * dtSec);
+        float predX = hasOdom ? (playerX + odom.dxMap) : playerX;
+        float predY = hasOdom ? (playerY + odom.dyMap) : playerY;
+
+        tr = matcher.trackMinimapConnected(
+                matchedMapId, argb, w, h, anchor.cx, anchor.cy,
+                playerX, playerY, predX, predY, hasOdom, maxWalkPx);
+        if (tr != null && tr.ncc >= 0.40f) {
+            float alpha = (hasOdom && Math.hypot(tr.mapX - predX, tr.mapY - predY) <= 28f) ? 0.72f : SMOOTH_ALPHA;
+            playerX = playerX * (1f - alpha) + tr.mapX * alpha;
+            playerY = playerY * (1f - alpha) + tr.mapY * alpha;
+            lastGoodTrackMs = nowMs;
+            lastNcc = tr.ncc;
+            lastTrackGlobal = false;
+            lowNccStreak = 0;
+            recordTrailPoint(playerX, playerY);
+            lastDiagStage = (hasOdom ? "track_o:" : "tracking:") + matchedMapId;
+            maybeLogDiag(nowMs);
+            checkVisitedRooms();
+            replanAndPublish();
+            return;
+        }
+
+        // Dead-reckoning step when map match is temporarily ambiguous (e.g. identical corridor/room)
+        if (hasOdom && odom.ncc >= 0.72f && Math.hypot(odom.dxMap, odom.dyMap) <= 52f
+                && matcher.isFloor(matchedMapId, predX, predY)) {
+            playerX = predX;
+            playerY = predY;
+            lastGoodTrackMs = nowMs;
+            lastNcc = odom.ncc;
+            lastTrackGlobal = false;
+            lowNccStreak = Math.min(lowNccStreak + 1, 10);
+            recordTrailPoint(playerX, playerY);
+            lastDiagStage = "odom_dr:" + matchedMapId;
+            maybeLogDiag(nowMs);
+            checkVisitedRooms();
+            replanAndPublish();
+            return;
+        }
+
+        // Hold position without ever triggering automatic global teleportation.
         lowNccStreak++;
         float bestWeak = tr != null ? tr.ncc : 0f;
         lastNcc = bestWeak;
-        lastTrackGlobal = tr != null;
-        lastDiagStage = "hold_global";
+        lastTrackGlobal = false;
+        lastDiagStage = "hold_local";
         maybeLogDiag(nowMs);
-        if (overlayOverMini) {
+        if (overlayOverMini && lowNccStreak >= 3) {
             publishCurrent(true, "小地图可能被遮挡，请微调浮窗");
         } else {
-            publishCurrent(false, "防漂移保护中，确认新位置…");
+            publishCurrent(false, "局部锁定中(长按 ◎ 可全图重定位)");
         }
     }
 
@@ -787,7 +808,10 @@ public final class CaptureService extends Service {
             visitedRooms.clear();
             keyUsed = false;
             lowNccStreak = 0;
-            pendingGlobalStreak = 0;
+            prevMiniPatch = null;
+            prevMiniPatchMs = 0L;
+            trailPoints.clear();
+            manualRelocateRequested = false;
             android.util.Log.i("AniimoCapture", "Detected match settlement screen — collapsing map and entering standby");
             LiveTrackingState.publish(new LiveTrackingState.Snapshot(
                     true, -1, false, 0f, 0f, 0f, 0f,
@@ -857,9 +881,10 @@ public final class CaptureService extends Service {
             hasPosition = false;
             lowNccStreak = 0;
             lastGoodTrackMs = 0L;
-            pendingGlobalX = -1f;
-            pendingGlobalY = -1f;
-            pendingGlobalStreak = 0;
+            prevMiniPatch = null;
+            prevMiniPatchMs = 0L;
+            trailPoints.clear();
+            manualRelocateRequested = false;
             matchEndStreak = 0;
             standbyMode = false;
             standbyEnteredAtMs = 0L;
@@ -909,12 +934,35 @@ public final class CaptureService extends Service {
         publishCurrent(false, hint);
     }
 
+    private void recordTrailPoint(float mx, float my) {
+        int n = trailPoints.size();
+        if (n >= 2) {
+            float lx = trailPoints.get(n - 2);
+            float ly = trailPoints.get(n - 1);
+            if (Math.hypot(mx - lx, my - ly) < 18.0) return;
+        }
+        trailPoints.add(mx);
+        trailPoints.add(my);
+        while (trailPoints.size() > 240) {
+            trailPoints.remove(0);
+            trailPoints.remove(0);
+        }
+    }
+
+    private float[] trailArray() {
+        int n = trailPoints.size();
+        if (n < 4) return null;
+        float[] out = new float[n];
+        for (int i = 0; i < n; i++) out[i] = trailPoints.get(i);
+        return out;
+    }
+
     private void publishCurrent(boolean occluded, String hint) {
         LiveTrackingState.publish(new LiveTrackingState.Snapshot(
                 true, matchedMapId, hasPosition, playerX, playerY, headingDeg, lastNcc,
                 lastRemainSec, lastTideSec, lastCoins, lastCoinGoal,
                 LiveTrackingState.isForceExtract(), occluded, lastPlan, visitedRooms, hint,
-                false, standbyMode
+                false, standbyMode, trailArray()
         ));
     }
 
