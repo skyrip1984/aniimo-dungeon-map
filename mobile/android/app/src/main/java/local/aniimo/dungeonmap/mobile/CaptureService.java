@@ -259,6 +259,12 @@ public final class CaptureService extends Service {
                     h.post(this::replanAndPublish);
                 }
             });
+            LiveTrackingState.setManualMapCallback(mapId -> {
+                Handler h = visionHandler;
+                if (h != null && !stopping) {
+                    h.post(() -> applyMatchedMap(mapId, false, true, SystemClock.elapsedRealtime()));
+                }
+            });
             LiveTrackingState.publish(new LiveTrackingState.Snapshot(
                     true, matchedMapId, false, 0f, 0f, 0f, 0f,
                     -1, -1, 0, 300000, false, false, null, null,
@@ -516,22 +522,25 @@ public final class CaptureService extends Service {
         }
 
         // Step A: Primary — Dungeon big-map auto-matching (near-100% accuracy even under 99% fog).
+        // Run ONLY before a map is locked for this run; once locked, never switch maps mid-run.
         // Wide transparent overlays cover >50% of screen area; excluding them starves matchBigMap.
-        VisionMatcher.BigMapResult bigMatch;
-        if (overlayRect != null && cover <= 0.50f) {
-            bigMatch = matcher.matchBigMap(argb, w, h, exX0, exY0, exX1, exY1);
-            if (bigMatch == null) {
+        if (!mapLockedByVision || !matcher.hasMap(matchedMapId)) {
+            VisionMatcher.BigMapResult bigMatch;
+            if (overlayRect != null && cover <= 0.50f) {
+                bigMatch = matcher.matchBigMap(argb, w, h, exX0, exY0, exX1, exY1);
+                if (bigMatch == null) {
+                    bigMatch = matcher.matchBigMap(argb, w, h);
+                }
+            } else {
                 bigMatch = matcher.matchBigMap(argb, w, h);
             }
-        } else {
-            bigMatch = matcher.matchBigMap(argb, w, h);
-        }
-        if (bigMatch != null) {
-            lastDiagStage = "bigmap:" + bigMatch.mapId;
-            lastTrackGlobal = false;
-            maybeLogDiag(nowMs);
-            applyMatchedMap(bigMatch.mapId, true, nowMs);
-            return;
+            if (bigMatch != null) {
+                lastDiagStage = "bigmap:" + bigMatch.mapId;
+                lastTrackGlobal = false;
+                maybeLogDiag(nowMs);
+                applyMatchedMap(bigMatch.mapId, true, false, nowMs);
+                return;
+            }
         }
 
         // Step B: Track whether the expanded overlay bounding box overlaps the top-left minimap.
@@ -606,7 +615,7 @@ public final class CaptureService extends Service {
                     candidateMiniStreak = 1;
                 }
                 if (strongSingleFrame || candidateMiniStreak >= 2) {
-                    applyMatchedMap(miniMatch.mapId, false, nowMs);
+                    applyMatchedMap(miniMatch.mapId, false, false, nowMs);
                     playerX = miniMatch.mapX;
                     playerY = miniMatch.mapY;
                     hasPosition = true;
@@ -624,38 +633,6 @@ public final class CaptureService extends Service {
             maybeLogDiag(nowMs);
             publishCurrent(false, "识图中（已收帧）· 打开大地图即可秒匹配");
             return;
-        }
-
-        // After prolonged tracking loss (>= 12 frames), allow switching to a different dungeon
-        // ONLY on very strong minimap entrance consensus for 2 consecutive frames.
-        if (lowNccStreak >= 12) {
-            VisionMatcher.MinimapMatchResult miniMatch = matcher.matchMinimapEntrance(argb, w, h, anchor.cx, anchor.cy);
-            if (miniMatch != null && miniMatch.mapId != matchedMapId
-                    && miniMatch.ncc >= 0.78f && miniMatch.margin >= 0.12f) {
-                if (miniMatch.mapId == candidateMiniMapId) {
-                    candidateMiniStreak++;
-                } else {
-                    candidateMiniMapId = miniMatch.mapId;
-                    candidateMiniStreak = 1;
-                }
-                if (candidateMiniStreak >= 2) {
-                    applyMatchedMap(miniMatch.mapId, false, nowMs);
-                    playerX = miniMatch.mapX;
-                    playerY = miniMatch.mapY;
-                    hasPosition = true;
-                    lastNcc = miniMatch.ncc;
-                    lastTrackGlobal = false;
-                    lowNccStreak = 0;
-                    lastDiagStage = "mini_relock:" + miniMatch.mapId;
-                    maybeLogDiag(nowMs);
-                    checkVisitedRooms();
-                    replanAndPublish();
-                    return;
-                }
-            } else {
-                candidateMiniMapId = -1;
-                candidateMiniStreak = 0;
-            }
         }
 
         // Initialize position near entrance on first track frame after big-map match.
@@ -863,13 +840,18 @@ public final class CaptureService extends Service {
         }
     }
 
-    private void applyMatchedMap(int mapId, boolean fromBigMap, long nowMs) {
+    private void applyMatchedMap(int mapId, boolean fromBigMap, boolean fromManual, long nowMs) {
+        if (!fromManual && mapLockedByVision && matcher != null && matcher.hasMap(matchedMapId)) {
+            return;
+        }
         boolean newlyLocked = !mapLockedByVision;
         boolean changed = (mapId != matchedMapId);
         mapLockedByVision = true;
-        if (changed || newlyLocked) {
+        if (fromManual || changed || newlyLocked) {
             matchedMapId = mapId;
-            prefs.edit().putInt("map", mapId).apply();
+            if (!fromManual) {
+                prefs.edit().putInt("map", mapId).apply();
+            }
             visitedRooms.clear();
             keyUsed = false;
             hasPosition = false;
@@ -890,8 +872,11 @@ public final class CaptureService extends Service {
                 lastRemainAtMs = nowMs;
             }
             LiveTrackingState.resetRunForMap(mapId);
+            final String msg = fromManual
+                    ? ("已锁定追踪地宫 " + mapId)
+                    : ("已自动识别地宫 " + mapId);
             mainHandler.post(() -> Toast.makeText(
-                    CaptureService.this, "已自动识别地宫 " + mapId, Toast.LENGTH_SHORT).show());
+                    CaptureService.this, msg, Toast.LENGTH_SHORT).show());
         } else if (fromBigMap && !hasPosition) {
             publishCurrent(false, "已识别地宫 " + mapId + " · 等待小地图定位");
         }

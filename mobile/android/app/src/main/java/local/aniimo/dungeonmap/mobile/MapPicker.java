@@ -179,6 +179,7 @@ final class MapPicker extends LinearLayout {
                 card.setClickable(true);
                 card.setOnClickListener(v -> {
                     MapRepository.prefs(c).edit().putInt("map", map.id).apply();
+                    LiveTrackingState.notifyManualMapSelected(map.id);
                     selected.run();
                 });
 

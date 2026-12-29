@@ -88,6 +88,7 @@ final class LiveTrackingState {
     private static volatile Rect expandedOverlayRect = null;
     private static volatile boolean forceExtractFlag = false;
     private static volatile Runnable forceReplanCallback = null;
+    private static volatile java.util.function.IntConsumer manualMapCallback = null;
     private static volatile long suppressMotionUntilMs = 0L;
     private static volatile boolean resetMotionRef = false;
 
@@ -124,6 +125,17 @@ final class LiveTrackingState {
 
     static void setForceReplanCallback(Runnable cb) {
         forceReplanCallback = cb;
+    }
+
+    static void setManualMapCallback(java.util.function.IntConsumer cb) {
+        manualMapCallback = cb;
+    }
+
+    static void notifyManualMapSelected(int mapId) {
+        java.util.function.IntConsumer cb = manualMapCallback;
+        if (cb != null && current.captureActive) {
+            cb.accept(mapId);
+        }
     }
 
     static boolean isForceExtract() {
@@ -190,6 +202,7 @@ final class LiveTrackingState {
     static void markStopped() {
         forceExtractFlag = false;
         forceReplanCallback = null;
+        manualMapCallback = null;
         publish(Snapshot.inactive());
     }
 
