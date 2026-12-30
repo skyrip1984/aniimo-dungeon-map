@@ -43,13 +43,14 @@ def _clean_dungeon_map(source_path, target_path):
     """Strip thick dark outer padding/shadow blocks around rooms, keeping a crisp tight contour."""
     img = Image.open(source_path).convert('RGBA')
     arr = np.array(img, dtype=np.uint8)
-    r = arr[:, :, 0].astype(np.int16)
-    g = arr[:, :, 1].astype(np.int16)
-    b = arr[:, :, 2].astype(np.int16)
-    a = arr[:, :, 3].astype(np.int16)
+    r = arr[:, :, 0].astype(np.int32)
+    g = arr[:, :, 1].astype(np.int32)
+    b = arr[:, :, 2].astype(np.int32)
+    a = arr[:, :, 3].astype(np.int32)
     lum = (299 * r + 587 * g + 114 * b) // 1000
     sat = np.maximum(np.maximum(r, g), b) - np.minimum(np.minimum(r, g), b)
     room_mask = (a >= 120) & ((lum >= 82) | (sat >= 24))
+    assert int(room_mask.sum()) > 80_000, f'Unexpectedly tiny room mask for {source_path}: {int(room_mask.sum())}'
     dilated = _box_morph(room_mask, 9, True)
     outline_img = Image.fromarray((dilated.astype(np.uint8) * 255)).filter(ImageFilter.GaussianBlur(0.8))
     mask_f = np.array(outline_img, dtype=np.float32) * (1.0 / 255.0)
@@ -58,20 +59,21 @@ def _clean_dungeon_map(source_path, target_path):
     out[:, :, 3] = new_a
     out[new_a == 0, :3] = 0
     target_path.parent.mkdir(parents=True, exist_ok=True)
-    Image.fromarray(out).save(target_path, compress_level=1)
+    Image.fromarray(out).save(target_path, compress_level=6)
 
 
 def _build_wireframe_map(source_path, target_path):
     """Build a crisp translucent wireframe contour map for low-interference gameplay overlay."""
     img = Image.open(source_path).convert('RGBA')
     arr = np.array(img, dtype=np.uint8)
-    r = arr[:, :, 0].astype(np.int16)
-    g = arr[:, :, 1].astype(np.int16)
-    b = arr[:, :, 2].astype(np.int16)
-    a = arr[:, :, 3].astype(np.int16)
+    r = arr[:, :, 0].astype(np.int32)
+    g = arr[:, :, 1].astype(np.int32)
+    b = arr[:, :, 2].astype(np.int32)
+    a = arr[:, :, 3].astype(np.int32)
     lum = (299 * r + 587 * g + 114 * b) // 1000
     sat = np.maximum(np.maximum(r, g), b) - np.minimum(np.minimum(r, g), b)
     room_mask = (a >= 120) & ((lum >= 82) | (sat >= 24))
+    assert int(room_mask.sum()) > 80_000, f'Unexpectedly tiny room mask for {source_path}: {int(room_mask.sum())}'
 
     outer = _box_morph(room_mask, 7, True)
     inner = _box_morph(room_mask, 5, False)
@@ -83,7 +85,7 @@ def _build_wireframe_map(source_path, target_path):
     out[halo] = [12, 28, 36, 175]
     out[contour] = [175, 242, 255, 225]
     target_path.parent.mkdir(parents=True, exist_ok=True)
-    Image.fromarray(out).save(target_path, compress_level=1)
+    Image.fromarray(out).save(target_path, compress_level=6)
 
 
 def _load_planner_routes():
