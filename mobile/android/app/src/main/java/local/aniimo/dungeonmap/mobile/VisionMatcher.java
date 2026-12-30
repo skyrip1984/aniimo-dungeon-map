@@ -140,12 +140,18 @@ final class VisionMatcher {
         final int areaId;
         final int minGx, minGy, maxGx, maxGy;
         final int cropX0, cropY0;
+        final int entGx, entGy, extGx, extGy;
 
         OuterArea(int areaId, int minGx, int minGy, int maxGx, int maxGy) {
-            this(areaId, minGx, minGy, maxGx, maxGy, 0, 0);
+            this(areaId, minGx, minGy, maxGx, maxGy, 0, 0, 0, 0, 0, 0);
         }
 
         OuterArea(int areaId, int minGx, int minGy, int maxGx, int maxGy, int cropX0, int cropY0) {
+            this(areaId, minGx, minGy, maxGx, maxGy, cropX0, cropY0, 0, 0, 0, 0);
+        }
+
+        OuterArea(int areaId, int minGx, int minGy, int maxGx, int maxGy, int cropX0, int cropY0,
+                  int entGx, int entGy, int extGx, int extGy) {
             this.areaId = areaId;
             this.minGx = minGx;
             this.minGy = minGy;
@@ -153,6 +159,10 @@ final class VisionMatcher {
             this.maxGy = maxGy;
             this.cropX0 = cropX0;
             this.cropY0 = cropY0;
+            this.entGx = entGx;
+            this.entGy = entGy;
+            this.extGx = extGx;
+            this.extGy = extGy;
         }
     }
 
@@ -215,13 +225,19 @@ final class VisionMatcher {
         final float mad;
         final int areaId;
         final boolean global;
+        final float margin;
 
         OuterMatchResult(float mapX, float mapY, float rgbNcc, float mad, int areaId, boolean global) {
-            this(mapX, mapY, mapX, mapY, rgbNcc, mad, areaId, global);
+            this(mapX, mapY, mapX, mapY, rgbNcc, mad, areaId, global, 0f);
         }
 
         OuterMatchResult(float mapX, float mapY, float localX, float localY,
                          float rgbNcc, float mad, int areaId, boolean global) {
+            this(mapX, mapY, localX, localY, rgbNcc, mad, areaId, global, 0f);
+        }
+
+        OuterMatchResult(float mapX, float mapY, float localX, float localY,
+                         float rgbNcc, float mad, int areaId, boolean global, float margin) {
             this.mapX = mapX;
             this.mapY = mapY;
             this.localX = localX;
@@ -230,6 +246,7 @@ final class VisionMatcher {
             this.mad = mad;
             this.areaId = areaId;
             this.global = global;
+            this.margin = margin;
         }
     }
 
@@ -402,7 +419,11 @@ final class VisionMatcher {
                 int maxGy = in.readInt();
                 int cropX0 = in.readInt();
                 int cropY0 = in.readInt();
-                areas.add(new OuterArea(aid, minGx, minGy, maxGx, maxGy, cropX0, cropY0));
+                int entGx = in.readInt();
+                int entGy = in.readInt();
+                int extGx = in.readInt();
+                int extGy = in.readInt();
+                areas.add(new OuterArea(aid, minGx, minGy, maxGx, maxGy, cropX0, cropY0, entGx, entGy, extGx, extGy));
             }
             return new OuterGrid(mapId, width, height, scale, rgb, areas);
         }
@@ -674,21 +695,9 @@ final class VisionMatcher {
         return new RgbSample(centered, norm, raw, ox, oy, count);
     }
 
-    /**
-     * Match top-left North-Up circular minimap against real outer island (Scene.3005) RGB map.
-     * Replaces old green/boat color heuristics completely.
-     */
-    OuterMatchResult matchOuterIslandMinimap(int[] argb, int w, int h, float cx, float cy,
-                                             float lastX, float lastY, boolean localOnly) {
-        return matchOuterIslandMinimap(argb, w, h, cx, cy, lastX, lastY, localOnly, false);
-    }
-
-    OuterMatchResult matchOuterIslandMinimap(int[] argb, int w, int h, float cx, float cy,
-                                             float lastX, float lastY, boolean localOnly, boolean relaxed) {
+    private RgbSample sampleOuterMinimap(int[] argb, int w, int h, float cx, float cy) {
         OuterGrid og = this.outerGrid;
         if (og == null || argb == null || w <= h || h < 180) return null;
-        final float minNcc = relaxed ? 0.60f : 0.68f;
-        final float maxMad = relaxed ? 24.5f : 21.5f;
         float scMini = h / OUTER_MINIMAP_SCALE_DIVISOR;
         float invScale = 1.0f / (scMini * og.scale);
         float rMin = 0.026f * h;
@@ -722,7 +731,101 @@ final class VisionMatcher {
             }
         }
         if (count < 24) return null;
-        RgbSample sample = buildRgbSample(raw, ox, oy, count);
+        return buildRgbSample(raw, ox, oy, count);
+    }
+
+    /**
+     * Fine-step (step=2 + ±2 refine) RGB minimap match strictly around each outer island's
+     * front/back dungeon door spawn points (±56 grid cells = ±224px). Returns inter-island margin.
+     */
+    OuterMatchResult matchOuterIslandAtDoors(int[] argb, int w, int h, float cx, float cy, boolean relaxed) {
+        OuterGrid og = this.outerGrid;
+        if (og == null) return null;
+        RgbSample sample = sampleOuterMinimap(argb, w, h, cx, cy);
+        if (sample == null) return null;
+        final float minNcc = relaxed ? 0.60f : 0.68f;
+        final float maxMad = relaxed ? 24.5f : 21.5f;
+        final int rad = 56;
+        float[] metrics = new float[2];
+
+        OuterArea bestArea = null;
+        float bestScore = -9f, bestNcc = -1f, bestMad = 999f, bestGx = 0f, bestGy = 0f;
+        float secondScore = -9f;
+
+        for (OuterArea a : og.areas) {
+            int[][] doors = {
+                {a.entGx, a.entGy},
+                {a.extGx, a.extGy},
+            };
+            float aBestS = -9f, aBestN = -1f, aBestM = 999f, aBestGx = 0f, aBestGy = 0f;
+            for (int[] d : doors) {
+                if (d[0] <= 0 && d[1] <= 0) continue;
+                int x0 = Math.max(a.minGx, d[0] - rad);
+                int x1 = Math.min(a.maxGx, d[0] + rad);
+                int y0 = Math.max(a.minGy, d[1] - rad);
+                int y1 = Math.min(a.maxGy, d[1] + rad);
+                for (int gy = y0; gy <= y1; gy += 2) {
+                    for (int gx = x0; gx <= x1; gx += 2) {
+                        evalOuterRgb(og, gx, gy, sample, metrics);
+                        if (metrics[0] < 0.40f || metrics[1] > 40f) continue;
+                        float s = metrics[0] - metrics[1] / 120.0f;
+                        if (s > aBestS) {
+                            aBestS = s; aBestN = metrics[0]; aBestM = metrics[1]; aBestGx = gx; aBestGy = gy;
+                        }
+                    }
+                }
+            }
+            if (aBestS <= -8f) continue;
+            float rx = aBestGx, ry = aBestGy;
+            for (int dy = -2; dy <= 2; dy++) {
+                float gy = clampFloat(ry + dy, a.minGy, a.maxGy);
+                for (int dx = -2; dx <= 2; dx++) {
+                    float gx = clampFloat(rx + dx, a.minGx, a.maxGx);
+                    evalOuterRgb(og, gx, gy, sample, metrics);
+                    float s = metrics[0] - metrics[1] / 120.0f;
+                    if (s > aBestS) {
+                        aBestS = s; aBestN = metrics[0]; aBestM = metrics[1]; aBestGx = gx; aBestGy = gy;
+                    }
+                }
+            }
+            if (bestArea == null || aBestS > bestScore) {
+                if (bestArea != null) secondScore = bestScore;
+                bestArea = a; bestScore = aBestS; bestNcc = aBestN; bestMad = aBestM;
+                bestGx = aBestGx; bestGy = aBestGy;
+            } else if (aBestS > secondScore) {
+                secondScore = aBestS;
+            }
+        }
+        if (bestArea == null || bestNcc < minNcc || bestMad > maxMad) return null;
+        float margin = secondScore > -8f ? (bestScore - secondScore) : 1.0f;
+        float mx = bestGx * og.scale;
+        float my = bestGy * og.scale;
+        return new OuterMatchResult(mx, my, mx - bestArea.cropX0, my - bestArea.cropY0,
+                bestNcc, bestMad, bestArea.areaId, true, margin);
+    }
+
+    /**
+     * Match top-left North-Up circular minimap against real outer island (Scene.3005) RGB map.
+     * Replaces old green/boat color heuristics completely.
+     */
+    OuterMatchResult matchOuterIslandMinimap(int[] argb, int w, int h, float cx, float cy,
+                                             float lastX, float lastY, boolean localOnly) {
+        return matchOuterIslandMinimap(argb, w, h, cx, cy, lastX, lastY, localOnly, false, -1);
+    }
+
+    OuterMatchResult matchOuterIslandMinimap(int[] argb, int w, int h, float cx, float cy,
+                                             float lastX, float lastY, boolean localOnly, boolean relaxed) {
+        return matchOuterIslandMinimap(argb, w, h, cx, cy, lastX, lastY, localOnly, relaxed, -1);
+    }
+
+    OuterMatchResult matchOuterIslandMinimap(int[] argb, int w, int h, float cx, float cy,
+                                             float lastX, float lastY, boolean localOnly,
+                                             boolean relaxed, int restrictAreaId) {
+        OuterGrid og = this.outerGrid;
+        if (og == null) return null;
+        final float minNcc = relaxed ? 0.60f : 0.68f;
+        final float maxMad = relaxed ? 24.5f : 21.5f;
+        RgbSample sample = sampleOuterMinimap(argb, w, h, cx, cy);
         if (sample == null) return null;
 
         float[] metrics = new float[2];
@@ -768,7 +871,8 @@ final class VisionMatcher {
             if (bestNcc >= minNcc && bestMad <= maxMad) {
                 float mx = bestGx * og.scale;
                 float my = bestGy * og.scale;
-                OuterArea area = og.findArea(mx, my);
+                OuterArea area = restrictAreaId > 0 ? og.findAreaById(restrictAreaId) : og.findArea(mx, my);
+                if (area == null) area = og.findArea(mx, my);
                 float lx = area != null ? (mx - area.cropX0) : mx;
                 float ly = area != null ? (my - area.cropY0) : my;
                 return new OuterMatchResult(mx, my, lx, ly, bestNcc, bestMad, area != null ? area.areaId : -1, false);
@@ -776,7 +880,7 @@ final class VisionMatcher {
             return null;
         }
 
-        // Global search restricted to the 5 playable outer islands
+        // Global search restricted to the 5 playable outer islands (or a single locked areaId)
         final int peakCount = 4;
         final float minSepSq = 12f * 12f;
         float[] topScore = {-9f, -9f, -9f, -9f};
@@ -784,6 +888,7 @@ final class VisionMatcher {
         float[] topGy = new float[peakCount];
 
         for (OuterArea a : og.areas) {
+            if (restrictAreaId > 0 && a.areaId != restrictAreaId) continue;
             for (int gy = a.minGy; gy <= a.maxGy; gy += 4) {
                 for (int gx = a.minGx; gx <= a.maxGx; gx += 4) {
                     evalOuterRgb(og, gx, gy, sample, metrics);
@@ -883,10 +988,14 @@ final class VisionMatcher {
         if (refNcc[chosen] >= minNcc && refMad[chosen] <= maxMad) {
             float mx = refGx[chosen] * og.scale;
             float my = refGy[chosen] * og.scale;
-            OuterArea area = og.findArea(mx, my);
+            OuterArea area = restrictAreaId > 0 ? og.findAreaById(restrictAreaId) : og.findArea(mx, my);
+            if (area == null) area = og.findArea(mx, my);
             float lx = area != null ? (mx - area.cropX0) : mx;
             float ly = area != null ? (my - area.cropY0) : my;
-            return new OuterMatchResult(mx, my, lx, ly, refNcc[chosen], refMad[chosen], area != null ? area.areaId : -1, true);
+            float margin = (chosen == top1Idx && peakCount > 1 && refScore[1] > -8f)
+                    ? (refScore[top1Idx] - refScore[1]) : 0f;
+            return new OuterMatchResult(mx, my, lx, ly, refNcc[chosen], refMad[chosen],
+                    area != null ? area.areaId : -1, true, margin);
         }
         return null;
     }
@@ -1038,7 +1147,298 @@ final class VisionMatcher {
                 }
             }
         }
-        return best;
+        if (best != null) return best;
+        return matchZoomedOutOuterBigMap(og, argb, w, h);
+    }
+
+    private static final class DoorBlob {
+        final float cx;
+        final float cy;
+        final int count;
+
+        DoorBlob(float cx, float cy, int count) {
+            this.cx = cx;
+            this.cy = cy;
+            this.count = count;
+        }
+    }
+
+    private static List<DoorBlob> findDoorBlobs(int[] argb, int w, int h,
+                                                int x0, int y0, int x1, int y1,
+                                                int cell, int minPx, boolean blue) {
+        int roiW = x1 - x0;
+        int roiH = y1 - y0;
+        int cw = roiW / cell;
+        int ch = roiH / cell;
+        if (cw < 2 || ch < 2) return new ArrayList<>();
+        int[] bins = new int[cw * ch];
+        for (int y = y0; y < y0 + ch * cell; y++) {
+            int rowOff = y * w;
+            int by = (y - y0) / cell;
+            int binRow = by * cw;
+            for (int x = x0; x < x0 + cw * cell; x++) {
+                int px = argb[rowOff + x];
+                int rr = (px >> 16) & 0xff;
+                int gg = (px >> 8) & 0xff;
+                int bb = px & 0xff;
+                boolean hit = blue
+                        ? (bb >= 185 && bb - rr >= 55 && gg >= 100 && gg <= 235)
+                        : (rr >= 195 && gg >= 105 && gg <= 200 && bb <= 125 && rr - gg >= 25 && gg - bb >= 20);
+                if (hit) {
+                    bins[binRow + (x - x0) / cell]++;
+                }
+            }
+        }
+        int activeCount = 0;
+        for (int v : bins) {
+            if (v >= 2) activeCount++;
+        }
+        if (activeCount == 0) return new ArrayList<>();
+        int[] acX = new int[activeCount];
+        int[] acY = new int[activeCount];
+        int ai = 0;
+        for (int by = 0; by < ch; by++) {
+            int binRow = by * cw;
+            for (int bx = 0; bx < cw; bx++) {
+                if (bins[binRow + bx] >= 2) {
+                    acX[ai] = bx;
+                    acY[ai] = by;
+                    ai++;
+                }
+            }
+        }
+        boolean[] used = new boolean[activeCount];
+        int[] queue = new int[activeCount];
+        float maxSpan = 0.12f * h;
+        List<DoorBlob> blobs = new ArrayList<>();
+        for (int i = 0; i < activeCount; i++) {
+            if (used[i]) continue;
+            int qh = 0, qt = 0;
+            queue[qt++] = i;
+            used[i] = true;
+            int minBx = acX[i], maxBx = acX[i], minBy = acY[i], maxBy = acY[i];
+            while (qh < qt) {
+                int u = queue[qh++];
+                int ux = acX[u], uy = acY[u];
+                if (ux < minBx) minBx = ux;
+                if (ux > maxBx) maxBx = ux;
+                if (uy < minBy) minBy = uy;
+                if (uy > maxBy) maxBy = uy;
+                for (int j = 0; j < activeCount; j++) {
+                    if (!used[j] && Math.abs(acX[j] - ux) + Math.abs(acY[j] - uy) <= 2) {
+                        used[j] = true;
+                        queue[qt++] = j;
+                    }
+                }
+            }
+            int px0 = x0 + minBx * cell;
+            int py0 = y0 + minBy * cell;
+            int px1 = Math.min(x1, x0 + (maxBx + 1) * cell);
+            int py1 = Math.min(y1, y0 + (maxBy + 1) * cell);
+            int bw = px1 - px0;
+            int bh = py1 - py0;
+            if (bw > maxSpan || bh > maxSpan) continue;
+            int count = 0;
+            double sumX = 0.0, sumY = 0.0;
+            for (int y = py0; y < py1; y++) {
+                int rowOff = y * w;
+                for (int x = px0; x < px1; x++) {
+                    int px = argb[rowOff + x];
+                    int rr = (px >> 16) & 0xff;
+                    int gg = (px >> 8) & 0xff;
+                    int bb = px & 0xff;
+                    boolean hit = blue
+                            ? (bb >= 185 && bb - rr >= 55 && gg >= 100 && gg <= 235)
+                            : (rr >= 195 && gg >= 105 && gg <= 200 && bb <= 125 && rr - gg >= 25 && gg - bb >= 20);
+                    if (hit) {
+                        count++;
+                        sumX += x;
+                        sumY += y;
+                    }
+                }
+            }
+            if (count >= minPx) {
+                blobs.add(new DoorBlob((float) (sumX / count), (float) (sumY / count), count));
+            }
+        }
+        blobs.sort((a, b) -> Integer.compare(b.count, a.count));
+        if (blobs.size() > 6) {
+            return blobs.subList(0, 6);
+        }
+        return blobs;
+    }
+
+    /**
+     * Zoomed-out outer island big-map fallback: detects the gold front-door and blue back-door
+     * icon blobs against dark exploration fog, matches the unique door-pair vector across the
+     * 5 outer islands, and verifies with per-channel zero-mean RGB NCC + luminance NCC.
+     */
+    private static OuterMatchResult matchZoomedOutOuterBigMap(OuterGrid og, int[] argb, int w, int h) {
+        final int zCols = 28;
+        final int zRows = 16;
+        final int zTotal = zCols * zRows;
+        float zx0 = 0.14f * w;
+        float zxSpan = 0.80f * w;
+        float zy0 = 0.10f * h;
+        float zySpan = 0.82f * h;
+        int fogCount = 0;
+        for (int r = 0; r < zRows; r++) {
+            int sy = clamp(Math.round(zy0 + ((r + 0.5f) / zRows) * zySpan), 0, h - 1);
+            int rowOff = sy * w;
+            for (int c = 0; c < zCols; c++) {
+                int sx = clamp(Math.round(zx0 + ((c + 0.5f) / zCols) * zxSpan), 0, w - 1);
+                int px = argb[rowOff + sx];
+                int rr = (px >> 16) & 0xff;
+                int gg = (px >> 8) & 0xff;
+                int bb = px & 0xff;
+                if (bb >= rr + 4 && rr >= 35 && rr <= 105 && bb >= 55 && bb <= 130) {
+                    fogCount++;
+                }
+            }
+        }
+        if (fogCount / (float) zTotal < 0.35f) return null;
+
+        int x0 = clamp(Math.round(0.12f * w), 0, w - 1);
+        int x1 = clamp(Math.round(0.92f * w), 0, w);
+        int y0 = clamp(Math.round(0.12f * h), 0, h - 1);
+        int y1 = clamp(Math.round(0.90f * h), 0, h);
+        int cell = Math.max(3, h / 115);
+        int minPx = Math.max(12, Math.round((h / 465f) * (h / 465f) * 16f));
+
+        List<DoorBlob> blueBlobs = findDoorBlobs(argb, w, h, x0, y0, x1, y1, cell, minPx, true);
+        if (blueBlobs.isEmpty()) return null;
+        List<DoorBlob> goldBlobs = findDoorBlobs(argb, w, h, x0, y0, x1, y1, cell, minPx, false);
+        if (goldBlobs.isEmpty()) return null;
+
+        final double maxAngErr = Math.toRadians(14.0);
+        final float minDistS = 0.08f * h;
+        final float maxDistS = 0.70f * w;
+        final float skipDoorRad = 0.045f * h;
+        final int gCols = 12;
+        final int gRows = 10;
+        final int maxSamples = gCols * gRows;
+        float[] sR = new float[maxSamples];
+        float[] sG = new float[maxSamples];
+        float[] sB = new float[maxSamples];
+        float[] mR = new float[maxSamples];
+        float[] mG = new float[maxSamples];
+        float[] mB = new float[maxSamples];
+
+        OuterArea bestArea = null;
+        float bestScore = -9f, bestPcNcc = -1f, bestCMad = 999f;
+        float bestBxS = 0f, bestByS = 0f, bestInv = 1f;
+
+        for (DoorBlob g : goldBlobs) {
+            for (DoorBlob b : blueBlobs) {
+                float dxS = g.cx - b.cx;
+                float dyS = g.cy - b.cy;
+                float distS = (float) Math.hypot(dxS, dyS);
+                if (distS < minDistS || distS > maxDistS) continue;
+                double angS = Math.atan2(dyS, dxS);
+                for (OuterArea a : og.areas) {
+                    if ((a.entGx == 0 && a.entGy == 0) || (a.extGx == 0 && a.extGy == 0)) continue;
+                    float dxG = a.entGx - a.extGx;
+                    float dyG = a.entGy - a.extGy;
+                    float distG = (float) Math.hypot(dxG, dyG);
+                    if (distG < 1f) continue;
+                    double angG = Math.atan2(dyG, dxG);
+                    double angErr = Math.abs(Math.atan2(Math.sin(angS - angG), Math.cos(angS - angG)));
+                    if (angErr > maxAngErr) continue;
+                    float inv = distG / distS;
+                    float divisor = inv * h * og.scale;
+                    if (divisor < 900f || divisor > 3200f) continue;
+
+                    int gxStart = a.minGx + 20;
+                    int gxEnd = a.maxGx - 20;
+                    int gyStart = a.minGy + 20;
+                    int gyEnd = a.maxGy - 20;
+                    if (gxEnd <= gxStart || gyEnd <= gyStart) continue;
+
+                    int n = 0;
+                    double sumSR = 0.0, sumSG = 0.0, sumSB = 0.0;
+                    double sumMR = 0.0, sumMG = 0.0, sumMB = 0.0;
+                    for (int r = 0; r < gRows; r++) {
+                        float gyI = gyStart + (r / (float) (gRows - 1)) * (gyEnd - gyStart);
+                        int gyInt = clamp(Math.round(gyI), 0, og.height - 1);
+                        float sy = b.cy + (gyI - a.extGy) / inv;
+                        if (sy < 0.08f * h || sy >= 0.94f * h) continue;
+                        int syInt = clamp(Math.round(sy), 0, h - 1);
+                        int rowOff = syInt * w;
+                        for (int c = 0; c < gCols; c++) {
+                            float gxI = gxStart + (c / (float) (gCols - 1)) * (gxEnd - gxStart);
+                            float sx = b.cx + (gxI - a.extGx) / inv;
+                            if (sx < 0.08f * w || sx >= 0.96f * w) continue;
+                            if (Math.hypot(sx - b.cx, sy - b.cy) < skipDoorRad
+                                    || Math.hypot(sx - g.cx, sy - g.cy) < skipDoorRad) {
+                                continue;
+                            }
+                            int sxInt = clamp(Math.round(sx), 0, w - 1);
+                            int px = argb[rowOff + sxInt];
+                            int sr = (px >> 16) & 0xff;
+                            int sg = (px >> 8) & 0xff;
+                            int sb = px & 0xff;
+                            if (Math.abs(sr - 67) + Math.abs(sg - 76) + Math.abs(sb - 96) < 28) continue;
+                            int gxInt = clamp(Math.round(gxI), 0, og.width - 1);
+                            int off = (gyInt * og.width + gxInt) * 3;
+                            int mr = og.rgb[off] & 0xff;
+                            int mg = og.rgb[off + 1] & 0xff;
+                            int mb = og.rgb[off + 2] & 0xff;
+                            sR[n] = sr; sG[n] = sg; sB[n] = sb;
+                            mR[n] = mr; mG[n] = mg; mB[n] = mb;
+                            sumSR += sr; sumSG += sg; sumSB += sb;
+                            sumMR += mr; sumMG += mg; sumMB += mb;
+                            n++;
+                        }
+                    }
+                    if (n < 32) continue;
+
+                    float meanSR = (float) (sumSR / n), meanSG = (float) (sumSG / n), meanSB = (float) (sumSB / n);
+                    float meanMR = (float) (sumMR / n), meanMG = (float) (sumMG / n), meanMB = (float) (sumMB / n);
+                    double dot = 0.0, sSq = 0.0, mSq = 0.0, cMadSum = 0.0;
+                    double lDot = 0.0, slSq = 0.0, mlSq = 0.0;
+                    for (int i = 0; i < n; i++) {
+                        float dsr = sR[i] - meanSR, dsg = sG[i] - meanSG, dsb = sB[i] - meanSB;
+                        float dmr = mR[i] - meanMR, dmg = mG[i] - meanMG, dmb = mB[i] - meanMB;
+                        dot += dsr * dmr + dsg * dmg + dsb * dmb;
+                        sSq += dsr * dsr + dsg * dsg + dsb * dsb;
+                        mSq += dmr * dmr + dmg * dmg + dmb * dmb;
+                        cMadSum += Math.abs(dsr - dmr) + Math.abs(dsg - dmg) + Math.abs(dsb - dmb);
+                        float dsl = 0.299f * dsr + 0.587f * dsg + 0.114f * dsb;
+                        float dml = 0.299f * dmr + 0.587f * dmg + 0.114f * dmb;
+                        lDot += dsl * dml;
+                        slSq += dsl * dsl;
+                        mlSq += dml * dml;
+                    }
+                    if (sSq <= 100.0 || mSq <= 100.0 || slSq <= 25.0 || mlSq <= 25.0) continue;
+                    float pcNcc = (float) (dot / Math.sqrt(sSq * mSq));
+                    float lumNcc = (float) (lDot / Math.sqrt(slSq * mlSq));
+                    if (pcNcc < 0.45f || lumNcc < 0.45f) continue;
+                    float cMad = (float) (cMadSum / (n * 3.0));
+                    float score = pcNcc - 0.5f * (float) angErr;
+                    if (score > bestScore) {
+                        bestScore = score;
+                        bestPcNcc = pcNcc;
+                        bestCMad = cMad;
+                        bestArea = a;
+                        bestBxS = b.cx;
+                        bestByS = b.cy;
+                        bestInv = inv;
+                    }
+                }
+            }
+        }
+        if (bestArea == null) return null;
+
+        float cGx = bestArea.extGx + (0.5f * w - bestBxS) * bestInv;
+        float cGy = bestArea.extGy + (0.5f * h - bestByS) * bestInv;
+        if (cGx < bestArea.minGx || cGx > bestArea.maxGx || cGy < bestArea.minGy || cGy > bestArea.maxGy) {
+            cGx = 0.5f * (bestArea.entGx + bestArea.extGx);
+            cGy = 0.5f * (bestArea.entGy + bestArea.extGy);
+        }
+        float mx = cGx * og.scale;
+        float my = cGy * og.scale;
+        return new OuterMatchResult(mx, my, mx - bestArea.cropX0, my - bestArea.cropY0,
+                bestPcNcc, bestCMad, bestArea.areaId, true);
     }
 
     boolean isFloor(int mapId, float mapX, float mapY) {

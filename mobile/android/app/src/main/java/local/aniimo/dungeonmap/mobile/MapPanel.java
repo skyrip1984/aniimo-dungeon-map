@@ -278,6 +278,9 @@ final class MapPanel extends FrameLayout {
     MapPanel(Context c, Runnable close, Runnable lockToggle) {
         super(c);
         prefs = MapRepository.prefs(c);
+        if (prefs.getInt("wireframe_default_ver", 0) < 2) {
+            prefs.edit().putBoolean("wireframe", true).putInt("wireframe_default_ver", 2).apply();
+        }
         Ui.Palette p = Ui.palette(c);
         int slop = ViewConfiguration.get(c).getScaledTouchSlop();
 
@@ -780,7 +783,7 @@ final class MapPanel extends FrameLayout {
             topBarScroll.setVisibility(View.VISIBLE);
             topBar.setVisibility(View.VISIBLE);
             routeBtn.setVisibility(isOuter ? View.GONE : View.VISIBLE);
-            wireBtn.setVisibility(isOuter ? View.GONE : View.VISIBLE);
+            wireBtn.setVisibility(View.VISIBLE);
             extractBtn.setVisibility(isOuter ? View.GONE : View.VISIBLE);
             liveStrip.setVisibility(captureActive ? View.VISIBLE : View.GONE);
             verticalZoomCol.setVisibility(View.VISIBLE);

@@ -860,4 +860,66 @@ public final class VisionMatcherTest {
         Arrays.fill(dungeon, 0xff5a5d66);
         assertNull(matcher.matchOuterIslandMinimap(dungeon, w, h, cx, cy, -1f, -1f, false, true));
     }
+
+    @Test
+    public void matchesOuterIslandAtDoorsAndRespectsRestrictAreaLock() {
+        int gw = 400, gh = 200, scale = 4;
+        byte[] rgb = new byte[gw * gh * 3];
+        // Island A (41014) centered around (120, 100), door at (126, 96)
+        // Island B (41015) centered around (290, 100), door at (296, 96)
+        for (int y = 0; y < gh; y++) {
+            for (int x = 0; x < gw; x++) {
+                float dA = (float) Math.hypot((x - 120) / 48f, (y - 100) / 40f);
+                float dB = (float) Math.hypot((x - 290) / 48f, (y - 100) / 40f);
+                int r, g, b;
+                if (dA <= 1.0f) {
+                    if (dA > 0.72f) { r = 186; g = 184; b = 158; }
+                    else if (x > 125 && y < 102) { r = 92; g = 136; b = 80; }
+                    else { r = 172; g = 148; b = 110; }
+                } else if (dB <= 1.0f) {
+                    if (dB > 0.72f) { r = 192; g = 176; b = 178; }
+                    else if (x < 290) { r = 112; g = 104; b = 142; }
+                    else { r = 182; g = 156; b = 152; }
+                } else {
+                    r = 68; g = 104; b = 138;
+                }
+                int off = (y * gw + x) * 3;
+                rgb[off] = (byte) r; rgb[off + 1] = (byte) g; rgb[off + 2] = (byte) b;
+            }
+        }
+        VisionMatcher.OuterArea areaA = new VisionMatcher.OuterArea(41014, 50, 40, 190, 160, 200, 160, 126, 96, 114, 102);
+        VisionMatcher.OuterArea areaB = new VisionMatcher.OuterArea(41015, 220, 40, 360, 160, 880, 160, 296, 96, 284, 102);
+        VisionMatcher.OuterGrid og = new VisionMatcher.OuterGrid(3005, gw, gh, scale, rgb, Arrays.asList(areaA, areaB));
+        VisionMatcher matcher = new VisionMatcher(Collections.emptyList());
+        matcher.setOuterGrid(og);
+
+        int w = 1584, h = 720;
+        int[] frameA = new int[w * h];
+        for (int i = 0; i < frameA.length; i++) frameA[i] = ((i & 1) == 0) ? 0xff102018 : 0xffd8e0c8;
+        float cx = 196f, cy = 112f;
+        float invScale = 1.0f / ((h / 700.0f) * scale);
+        int rMax = Math.round(0.095f * h);
+        for (int dy = -rMax; dy <= rMax; dy++) {
+            for (int dx = -rMax; dx <= rMax; dx++) {
+                if (dx * dx + dy * dy > rMax * rMax) continue;
+                int gx = Math.max(0, Math.min(gw - 1, Math.round(126f + dx * invScale)));
+                int gy = Math.max(0, Math.min(gh - 1, Math.round(96f + dy * invScale)));
+                int off = (gy * gw + gx) * 3;
+                frameA[Math.round(cy + dy) * w + Math.round(cx + dx)] =
+                        0xff000000 | ((rgb[off] & 0xff) << 16) | ((rgb[off + 1] & 0xff) << 8) | (rgb[off + 2] & 0xff);
+            }
+        }
+        VisionMatcher.OuterMatchResult doorHit = matcher.matchOuterIslandAtDoors(frameA, w, h, cx, cy, false);
+        assertNotNull(doorHit);
+        assertEquals(41014, doorHit.areaId);
+        assertTrue("Expected positive inter-island margin, got " + doorHit.margin, doorHit.margin > 0.05f);
+
+        // Restricting search to the other island (41015) must reject Island A's minimap!
+        assertNull(matcher.matchOuterIslandMinimap(frameA, w, h, cx, cy, -1f, -1f, false, false, 41015));
+        // Restricting to the right island (41014) succeeds cleanly.
+        VisionMatcher.OuterMatchResult lockedHit = matcher.matchOuterIslandMinimap(
+                frameA, w, h, cx, cy, -1f, -1f, false, false, 41014);
+        assertNotNull(lockedHit);
+        assertEquals(41014, lockedHit.areaId);
+    }
 }

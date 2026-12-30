@@ -62,8 +62,96 @@ def _clean_dungeon_map(source_path, target_path):
     Image.fromarray(out).save(target_path, compress_level=6)
 
 
-def _build_wireframe_map(source_path, target_path):
-    """Build a crisp translucent wireframe contour map for low-interference gameplay overlay."""
+def _local_room_zone(room_mask, px, py, radius_px=96):
+    """Flood-fill on 1/4-res walkable floor around (px, py) within radius_px, then upsample & dilate."""
+    h, w = room_mask.shape
+    sh, sw = h // 4, w // 4
+    small = room_mask[::4, ::4]
+    sx = max(0, min(sw - 1, int(round(px / 4.0))))
+    sy = max(0, min(sh - 1, int(round(py / 4.0))))
+    if not small[sy, sx]:
+        best_d2 = 10**9
+        found = None
+        for oy in range(-10, 11):
+            ny = sy + oy
+            if 0 <= ny < sh:
+                for ox in range(-10, 11):
+                    nx = sx + ox
+                    if 0 <= nx < sw and small[ny, nx]:
+                        d2 = ox * ox + oy * oy
+                        if d2 < best_d2:
+                            best_d2 = d2
+                            found = (nx, ny)
+        if found is None:
+            return np.zeros((h, w), dtype=bool)
+        sx, sy = found
+    max_g = max(4, int(round(radius_px / 4.0)))
+    max_g2 = max_g * max_g
+    visited = np.zeros((sh, sw), dtype=bool)
+    visited[sy, sx] = True
+    q = deque([(sx, sy, 0)])
+    while q:
+        x, y, d = q.popleft()
+        if d >= max_g:
+            continue
+        for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+            nx, ny = x + dx, y + dy
+            if 0 <= nx < sw and 0 <= ny < sh and not visited[ny, nx] and small[ny, nx]:
+                if (nx - sx) * (nx - sx) + (ny - sy) * (ny - sy) <= max_g2:
+                    visited[ny, nx] = True
+                    q.append((nx, ny, d + 1))
+    up = np.repeat(np.repeat(visited, 4, axis=0), 4, axis=1)
+    return _box_morph(up[:h, :w], 9, True)
+
+
+def _boss_room_zone(arr, room_mask, boss_pixels):
+    """Keep only pink boss-room floor components within 120px of a raye_boss or rock_boss pin."""
+    h, w = room_mask.shape
+    if not boss_pixels:
+        return np.zeros((h, w), dtype=bool)
+    r = arr[:, :, 0].astype(np.int32)
+    g = arr[:, :, 1].astype(np.int32)
+    b = arr[:, :, 2].astype(np.int32)
+    a = arr[:, :, 3].astype(np.int32)
+    pink = (a >= 120) & (r >= 185) & (r <= 238) & (g >= 145) & (g <= 200) & (b >= 145) & (b <= 200) & ((r - g) >= 22) & ((r - b) >= 22)
+    sh, sw = h // 4, w // 4
+    small = pink[::4, ::4]
+    kept = np.zeros((sh, sw), dtype=bool)
+    seen = np.zeros((sh, sw), dtype=bool)
+    max_d = 120.0 / 4.0
+    seeds = [(px / 4.0, py / 4.0) for px, py in boss_pixels]
+    ys, xs = np.where(small)
+    for y0, x0 in zip(ys.tolist(), xs.tolist()):
+        if seen[y0, x0]:
+            continue
+        q = deque([(x0, y0)])
+        seen[y0, x0] = True
+        comp = [(x0, y0)]
+        hit = False
+        while q:
+            x, y = q.popleft()
+            if not hit:
+                for bx, by in seeds:
+                    if (x - bx) * (x - bx) + (y - by) * (y - by) <= max_d * max_d:
+                        hit = True
+                        break
+            for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+                nx, ny = x + dx, y + dy
+                if 0 <= nx < sw and 0 <= ny < sh and small[ny, nx] and not seen[ny, nx]:
+                    seen[ny, nx] = True
+                    q.append((nx, ny))
+                    comp.append((nx, ny))
+        if hit:
+            for cx, cy in comp:
+                kept[cy, cx] = True
+    if not kept.any():
+        return np.zeros((h, w), dtype=bool)
+    up = np.repeat(np.repeat(kept, 4, axis=0), 4, axis=1)
+    return _box_morph(up[:h, :w], 11, True)
+
+
+def _build_wireframe_map(source_path, target_path, portal_geo=None, boss_pixels=None):
+    """Build a crisp translucent wireframe contour map with soft Boss (red), Entrance (orange), Exit (blue) tints."""
     img = Image.open(source_path).convert('RGBA')
     arr = np.array(img, dtype=np.uint8)
     r = arr[:, :, 0].astype(np.int32)
@@ -81,11 +169,89 @@ def _build_wireframe_map(source_path, target_path):
     halo = _box_morph(contour, 3, True) & (~contour)
 
     out = np.zeros_like(arr)
-    out[inner] = [16, 42, 54, 24]
-    out[halo] = [12, 28, 36, 175]
-    out[contour] = [175, 242, 255, 225]
+    out[inner] = [16, 30, 38, 22]
+    out[halo] = [14, 22, 28, 170]
+    out[contour] = [212, 232, 240, 210]
+
+    boss_zone = _boss_room_zone(arr, room_mask, boss_pixels or [])
+    if boss_zone.any():
+        out[inner & boss_zone] = [225, 132, 140, 38]
+        out[halo & boss_zone] = [68, 22, 28, 175]
+        out[contour & boss_zone] = [245, 148, 156, 238]
+
+    ent_zone = np.zeros_like(room_mask)
+    ext_zone = np.zeros_like(room_mask)
+    if portal_geo:
+        ent = portal_geo.get('entrance')
+        ext = portal_geo.get('exit')
+        if ent:
+            ent_zone = _local_room_zone(room_mask, ent[0], ent[1], 96) & (~boss_zone)
+            out[inner & ent_zone] = [255, 182, 76, 36]
+            out[halo & ent_zone] = [66, 40, 10, 175]
+            out[contour & ent_zone] = [255, 194, 88, 238]
+        if ext:
+            ext_zone = _local_room_zone(room_mask, ext[0], ext[1], 96) & (~boss_zone) & (~ent_zone)
+            out[inner & ext_zone] = [88, 194, 255, 36]
+            out[halo & ext_zone] = [14, 42, 68, 175]
+            out[contour & ext_zone] = [104, 206, 255, 238]
+
     target_path.parent.mkdir(parents=True, exist_ok=True)
     Image.fromarray(out).save(target_path, compress_level=6)
+
+
+def _build_outer_wireframe_map(source_webp, target_png, area_meta):
+    """Build a crisp translucent coastline + interior structure wireframe for an outer island."""
+    img = Image.open(source_webp).convert('RGBA')
+    arr = np.array(img, dtype=np.uint8)
+    h, w, _ = arr.shape
+    r = arr[:, :, 0].astype(np.int32)
+    g = arr[:, :, 1].astype(np.int32)
+    b = arr[:, :, 2].astype(np.int32)
+    a = arr[:, :, 3].astype(np.int32)
+
+    inside = a >= 120
+    # Ocean is cyan-blue (G > R and B >= G), unlike purple flowers on 41011/41015 where G < R.
+    is_ocean = (b > r + 14) & (g > r + 4) & (b >= g) & (r < 145) & (g < 168)
+    land_mask = inside & (~is_ocean)
+    # Close tiny speckles/gaps along beaches
+    land_mask = _box_morph(_box_morph(land_mask, 5, True), 5, False) & inside
+
+    outer_c = _box_morph(land_mask, 5, True)
+    inner_c = _box_morph(land_mask, 3, False)
+    coast = outer_c & (~inner_c) & inside
+    coast_halo = _box_morph(coast, 3, True) & (~coast) & inside
+
+    lum = (299 * r + 587 * g + 114 * b) // 1000
+    # Morphological gradient on luminance to reveal roads, ruins, cliffs, and docks
+    lum_u8 = np.clip(lum, 0, 255).astype(np.int32)
+    grad = _box_morph(lum_u8, 3, True) - _box_morph(lum_u8, 3, False)
+    detail = inner_c & (grad >= 20)
+    detail_halo = _box_morph(detail, 3, True) & (~detail) & inner_c
+
+    out = np.zeros_like(arr)
+    out[inner_c] = [18, 34, 40, 24]
+    out[detail_halo] = [12, 22, 28, 110]
+    out[detail] = [190, 220, 232, 165]
+    out[coast_halo] = [10, 22, 28, 180]
+    out[coast] = [212, 240, 248, 228]
+
+    lw, lh = float(area_meta['localSize'][0]), float(area_meta['localSize'][1])
+    sx, sy = w / max(1.0, lw), h / max(1.0, lh)
+    yy, xx = np.ogrid[:h, :w]
+    lines = coast | detail
+    rad_px = 38.0
+    for pt_key, col in (
+        ('localEntrancePixel', [255, 194, 88, 238]),
+        ('localExitPixel', [104, 206, 255, 238]),
+        ('localBoatPixel', [77, 245, 184, 238]),
+    ):
+        px, py = area_meta[pt_key]
+        cx, cy = px * sx, py * sy
+        zone = ((xx - cx) ** 2 + (yy - cy) ** 2) <= (rad_px * rad_px)
+        out[lines & zone] = col
+
+    target_png.parent.mkdir(parents=True, exist_ok=True)
+    Image.fromarray(out).save(target_png, compress_level=6)
 
 
 def _load_planner_routes():
@@ -321,7 +487,7 @@ def _dedup_display_pins(pins):
 
 
 def _encode_outer_grid(outer_meta, src_webp, target_path):
-    """Write big-endian RGB grid (1344x576, 1:4 scale vs 5376x2304) + tight island bounds & crop offsets."""
+    """Write big-endian RGB grid (1344x576, 1:4 scale vs 5376x2304) + tight island bounds, crop offsets & door coords."""
     im = Image.open(src_webp).convert('RGB').resize(
         (OUTER_GRID_W, OUTER_GRID_H), Image.Resampling.BILINEAR
     )
@@ -340,7 +506,12 @@ def _encode_outer_grid(outer_meta, src_webp, target_path):
         max_gy = max(min_gy, min(OUTER_GRID_H - 1, int(b3 // OUTER_GRID_SCALE)))
         crop_x0 = int(round(b0))
         crop_y0 = int(round(b1))
-        buf.extend(struct.pack('>iiiiiii', int(a['areaId']), min_gx, min_gy, max_gx, max_gy, crop_x0, crop_y0))
+        ent_gx = max(0, min(OUTER_GRID_W - 1, int(round(a['entrancePixel'][0] / OUTER_GRID_SCALE))))
+        ent_gy = max(0, min(OUTER_GRID_H - 1, int(round(a['entrancePixel'][1] / OUTER_GRID_SCALE))))
+        ext_gx = max(0, min(OUTER_GRID_W - 1, int(round(a['exitPixel'][0] / OUTER_GRID_SCALE))))
+        ext_gy = max(0, min(OUTER_GRID_H - 1, int(round(a['exitPixel'][1] / OUTER_GRID_SCALE))))
+        buf.extend(struct.pack('>iiiiiiiiiii', int(a['areaId']), min_gx, min_gy, max_gx, max_gy,
+                               crop_x0, crop_y0, ent_gx, ent_gy, ext_gx, ext_gy))
     target_path.write_bytes(bytes(buf))
 
 
@@ -393,7 +564,7 @@ def _build_outer_island_entries(outer_meta):
             'bounds': [0, 0, lw, lh],
             'viewBounds': [0, 0, lw, lh],
             'image': a['image'],
-            'wireImage': a['image'],
+            'wireImage': f'maps/outer_{aid}_wire.png',
             'cropOffset': [x0, y0],
             'portalGeometry': {'entrance': lep, 'exit': lxp},
             'boatPixel': lbp,
@@ -430,8 +601,9 @@ def prepare():
         record['pins'] = [{key: pin[key] for key in fields if key in pin} for pin in deduped]
         src_png = ROOT / f'exports/grab-eggs-dungeons/preview/UI_Img_Map_{mid}.png'
         record['viewBounds'] = _main_component_bounds(src_png, record['bounds'], record['portalGeometry']) if mid >= 20071 else list(record['bounds'])
+        boss_pixels = [p['pixel'] for p in record['pins'] if p['category'] in ('raye_boss', 'rock_boss')]
         _clean_dungeon_map(src_png, OUTPUT / record['image'])
-        _build_wireframe_map(src_png, OUTPUT / record['wireImage'])
+        _build_wireframe_map(src_png, OUTPUT / record['wireImage'], record['portalGeometry'], boss_pixels)
         return record
 
     with ThreadPoolExecutor(max_workers=min(8, os.cpu_count() or 4)) as pool:
@@ -447,7 +619,11 @@ def prepare():
     outer_meta = json.loads((SOURCE / 'outer-island.json').read_text(encoding='utf8'))
     outer_img_src = SOURCE / outer_meta['image']
     for a in outer_meta.get('areas', []):
+        aid = int(a['areaId'])
         copy(SOURCE / a['image'], a['image'])
+        wire_rel = f'maps/outer_{aid}_wire.png'
+        _build_outer_wireframe_map(SOURCE / a['image'], OUTPUT / wire_rel, a)
+        expected.add(wire_rel)
     boat_icon_rel = outer_meta['boatIcon']
     boat_icon_key = Path(boat_icon_rel).name
     copy(SOURCE / boat_icon_rel, boat_icon_rel)

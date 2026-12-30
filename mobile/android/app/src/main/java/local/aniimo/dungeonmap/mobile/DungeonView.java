@@ -167,7 +167,7 @@ final class DungeonView extends View {
 
     void reload() {
         MapRepository.Dungeon next = repo.selected();
-        boolean wantWire = !next.outerIsland && prefs.getBoolean("wireframe", true);
+        boolean wantWire = prefs.getBoolean("wireframe", true);
         if (map == null || next.id != map.id || wantWire != loadedWireframe) {
             boolean mapChanged = map == null || next.id != map.id;
             map = next;
