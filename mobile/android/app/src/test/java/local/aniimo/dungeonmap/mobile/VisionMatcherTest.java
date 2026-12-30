@@ -572,4 +572,87 @@ public final class VisionMatcherTest {
         assertEquals(213 * 4f, tr.mapX, 8f);
         assertEquals(200 * 4f, tr.mapY, 8f);
     }
+
+    @Test
+    public void detectsEggHeistExitDoorAndRejectsOpenWorld() {
+        VisionMatcher matcher = new VisionMatcher(Collections.emptyList());
+        String doorHex =
+            "111111111111111111111111111111111111116dffd7111111112ffecdffe211"
+            + "11114ea1111aff11111411111111bf4112ff111111112fe12efcbbbbb5111ef1"
+            + "2efbbbbba5111ef112ff111111112fe11137111111118f6111113f911119ff11"
+            + "11112ffeccffe2111112116fffe7111111111111111111131111111111111114";
+        int w = 1584, h = 720;
+        int[] heist = new int[w * h];
+        Arrays.fill(heist, 0xff1e2430);
+        paintHexTemplate(heist, w, h, doorHex, 16, 16,
+                0.1559f * h, 0.0562f * h, 0.0600f * h, 0.0600f * h,
+                25, 32, 42, 248, 248, 248);
+        assertTrue(matcher.detectEggHeistExitDoor(heist, w, h));
+        assertTrue(matcher.detectEggHeistModeHud(heist, w, h));
+
+        int[] openWorld = new int[w * h];
+        Arrays.fill(openWorld, 0xff3b5878);
+        assertFalse(matcher.detectEggHeistExitDoor(openWorld, w, h));
+        assertFalse(matcher.detectEggHeistModeHud(openWorld, w, h));
+    }
+
+    @Test
+    public void detectsGrabEggLoadingScreenAcrossAspectRatios() {
+        VisionMatcher matcher = new VisionMatcher(Collections.emptyList());
+        String hex =
+            "4456744464465569954564564463463463463463464464576645544465567756"
+            + "67556556456446456446446446446455bce8adbde666fcccde55665655655655"
+            + "64564468648cdaaa68b48bdee68caaa666767777767767667557557566a98453"
+            + "566776554f658ad777977a88a88988878767667554444343665777acd8988878"
+            + "78b88ca9db9ca998887877755466635666566577577579ca88c99fe8ec6fd7b9"
+            + "99887775545534435646649868547aca87ca9fd8fc6db6ca9887777655a76443";
+        int w = 1584, h = 720; // 2.2:1
+        int[] frame = new int[w * h];
+        Arrays.fill(frame, 0xff10141c);
+        float x0 = 0.16f * w, xSpan = 0.68f * w;
+        float yTop = 0.5f * h - 0.18f * w, yBot = 0.5f * h + 0.10f * w;
+        for (int r = 0; r < 8; r++) {
+            int ys = Math.max(0, Math.round(yTop + r / 8f * (yBot - yTop)));
+            int ye = Math.min(h - 1, Math.round(yTop + (r + 1) / 8f * (yBot - yTop)));
+            for (int c = 0; c < 16; c++) {
+                int xs = Math.max(0, Math.round(x0 + c / 16f * xSpan));
+                int xe = Math.min(w - 1, Math.round(x0 + (c + 1) / 16f * xSpan));
+                int base = (r * 16 + c) * 3;
+                int rr = Character.digit(hex.charAt(base), 16) * 17;
+                int gg = Character.digit(hex.charAt(base + 1), 16) * 17;
+                int bb = Character.digit(hex.charAt(base + 2), 16) * 17;
+                int argb = 0xff000000 | (rr << 16) | (gg << 8) | bb;
+                for (int y = ys; y <= ye; y++) {
+                    for (int x = xs; x <= xe; x++) frame[y * w + x] = argb;
+                }
+            }
+        }
+        assertTrue(matcher.detectGrabEggLoadingScreen(frame, w, h));
+
+        int[] flat = new int[w * h];
+        Arrays.fill(flat, 0xff46546a);
+        assertFalse(matcher.detectGrabEggLoadingScreen(flat, w, h));
+    }
+
+    @Test
+    public void classifiesOuterIslandVsDungeonMinimapZone() {
+        VisionMatcher matcher = new VisionMatcher(Collections.emptyList());
+        int w = 1584, h = 720;
+        float cx = 196f, cy = 112f;
+
+        int[] dungeon = new int[w * h];
+        Arrays.fill(dungeon, 0xff5a5d66);
+        assertEquals(VisionMatcher.MinimapZone.DUNGEON,
+                matcher.classifyMinimapZone(dungeon, w, h, cx, cy));
+
+        int[] outer = new int[w * h];
+        Arrays.fill(outer, 0xff6e7b70);
+        for (int dy = -50; dy <= 50; dy++) {
+            for (int dx = -50; dx <= -10; dx++) {
+                outer[(112 + dy) * w + (196 + dx)] = 0xff3d8a35;
+            }
+        }
+        assertEquals(VisionMatcher.MinimapZone.OUTER_ISLAND,
+                matcher.classifyMinimapZone(outer, w, h, cx, cy));
+    }
 }

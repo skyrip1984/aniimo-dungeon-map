@@ -138,6 +138,31 @@ final class VisionMatcher {
 
     private static final int FLOOR_BFS_THRESH = 18;
 
+    enum MinimapZone { UNKNOWN, OUTER_ISLAND, DUNGEON }
+
+    // Top-left [<-door] exit icon template (calibrated from real Egg Heist screenshots)
+    private static final float EXIT_DOOR_CX_H = 0.1559f;
+    private static final float EXIT_DOOR_CY_H = 0.0562f;
+    private static final float EXIT_DOOR_HALF_H = 0.0300f;
+    private static final String EXIT_DOOR_HEX =
+        "111111111111111111111111111111111111116dffd7111111112ffecdffe211"
+        + "11114ea1111aff11111411111111bf4112ff111111112fe12efcbbbbb5111ef1"
+        + "2efbbbbba5111ef112ff111111112fe11137111111118f6111113f911119ff11"
+        + "11112ffeccffe2111112116fffe7111111111111111111131111111111111114";
+    private static final float[] EXIT_DOOR_NORM = buildNormHexTemplate(EXIT_DOOR_HEX);
+
+    // UI_LoadingBg_GrabEgg.png RGB fingerprint (16x8x3=384 hex, extracted from PC client bundle)
+    private static final int LOADING_COLS = 16;
+    private static final int LOADING_ROWS = 8;
+    private static final String LOADING_GRABEGG_HEX =
+        "4456744464465569954564564463463463463463464464576645544465567756"
+        + "67556556456446456446446446446455bce8adbde666fcccde55665655655655"
+        + "64564468648cdaaa68b48bdee68caaa666767777767767667557557566a98453"
+        + "566776554f658ad777977a88a88988878767667554444343665777acd8988878"
+        + "78b88ca9db9ca998887877755466635666566577577579ca88c99fe8ec6fd7b9"
+        + "99887775545534435646649868547aca87ca9fd8fc6db6ca9887777655a76443";
+    private static final float[] LOADING_GRABEGG_NORM = buildNormHexTemplate(LOADING_GRABEGG_HEX);
+
     // 16x16 quantized (0..15) white-ness templates for the 3 top-right Egg Heist HUD icons (!, bag, compass).
     private static final String[] EGG_HUD_TMPL_HEX = {
         "111111111111111121111113642111211111113aed5322212111128c9da73112211127e828c8621111126ee629e882211125dfe53dfa9411114cffe45efd872113bfffd48eee982129ffffe7ceeeb8514dffffdaeeeed7723aefeea5deeed993137acddcdedddaa5111234679bcdcbc411111111223457411111111111111111",
@@ -273,6 +298,173 @@ final class VisionMatcher {
 
     boolean hasMap(int mapId) {
         return byId.containsKey(mapId);
+    }
+
+    MapGrid grid(int mapId) {
+        return byId.get(mapId);
+    }
+
+    float scoreEggHeistExitDoor(int[] argb, int w, int h) {
+        if (argb == null || w <= h || h < 180) return -1f;
+        float[] sample = new float[256];
+        float[] dxOff = {-0.012f * h, 0f, 0.012f * h};
+        float[] dyOff = {-0.008f * h, 0f, 0.008f * h};
+        float cxBase = EXIT_DOOR_CX_H * h;
+        float cyBase = EXIT_DOOR_CY_H * h;
+        float half = EXIT_DOOR_HALF_H * h;
+        float step = (half * 2f) / 16f;
+        float best = -1f;
+        for (float dy : dyOff) {
+            float y0 = cyBase + dy - half + step * 0.5f;
+            for (float dx : dxOff) {
+                float x0 = cxBase + dx - half + step * 0.5f;
+                int idx = 0;
+                for (int gy = 0; gy < 16; gy++) {
+                    int sy = clamp(Math.round(y0 + gy * step), 0, h - 1);
+                    int rowOff = sy * w;
+                    for (int gx = 0; gx < 16; gx++) {
+                        int sx = clamp(Math.round(x0 + gx * step), 0, w - 1);
+                        int px = argb[rowOff + sx];
+                        int r = (px >> 16) & 0xff;
+                        int g = (px >> 8) & 0xff;
+                        int b = px & 0xff;
+                        int mn = Math.min(r, Math.min(g, b));
+                        int mx = Math.max(r, Math.max(g, b));
+                        sample[idx++] = Math.max(0f, mn - 1.5f * (mx - mn));
+                    }
+                }
+                float ncc = nccWithNormTemplate(sample, EXIT_DOOR_NORM);
+                if (ncc > best) best = ncc;
+            }
+        }
+        return best;
+    }
+
+    boolean detectEggHeistExitDoor(int[] argb, int w, int h) {
+        return scoreEggHeistExitDoor(argb, w, h) >= 0.62f;
+    }
+
+    /**
+     * Distinguishes true Egg Heist gameplay HUD (outer island or dungeon) from Open World
+     * by requiring the top-left [<-door] exit icon alongside the top-right 3 HUD icons.
+     */
+    boolean detectEggHeistModeHud(int[] argb, int w, int h) {
+        float door = scoreEggHeistExitDoor(argb, w, h);
+        return (door >= 0.62f && detectEggHeistHud(argb, w, h)) || door >= 0.78f;
+    }
+
+    boolean detectGrabEggLoadingScreen(int[] argb, int w, int h) {
+        if (argb == null || w <= h || h < 180) return false;
+        float[] sample = new float[LOADING_COLS * LOADING_ROWS * 3];
+
+        // Mode 1: AspectFill crop-invariant center band (anchored to W around screen center)
+        float yTop1 = 0.5f * h - 0.18f * w;
+        float yBot1 = 0.5f * h + 0.10f * w;
+        float x0 = 0.16f * w;
+        float xSpan = 0.68f * w;
+        int idx = 0;
+        for (int r = 0; r < LOADING_ROWS; r++) {
+            int sy = clamp(Math.round(yTop1 + ((r + 0.5f) / LOADING_ROWS) * (yBot1 - yTop1)), 0, h - 1);
+            int rowOff = sy * w;
+            for (int c = 0; c < LOADING_COLS; c++) {
+                int sx = clamp(Math.round(x0 + ((c + 0.5f) / LOADING_COLS) * xSpan), 0, w - 1);
+                int px = argb[rowOff + sx];
+                sample[idx++] = (px >> 16) & 0xff;
+                sample[idx++] = (px >> 8) & 0xff;
+                sample[idx++] = px & 0xff;
+            }
+        }
+        float ncc1 = nccWithNormTemplate(sample, LOADING_GRABEGG_NORM);
+
+        // Mode 2: Stretch-to-fill fallback
+        float yTop2 = 0.18f * h;
+        float ySpan2 = 0.50f * h;
+        idx = 0;
+        for (int r = 0; r < LOADING_ROWS; r++) {
+            int sy = clamp(Math.round(yTop2 + ((r + 0.5f) / LOADING_ROWS) * ySpan2), 0, h - 1);
+            int rowOff = sy * w;
+            for (int c = 0; c < LOADING_COLS; c++) {
+                int sx = clamp(Math.round(x0 + ((c + 0.5f) / LOADING_COLS) * xSpan), 0, w - 1);
+                int px = argb[rowOff + sx];
+                sample[idx++] = (px >> 16) & 0xff;
+                sample[idx++] = (px >> 8) & 0xff;
+                sample[idx++] = px & 0xff;
+            }
+        }
+        float ncc2 = nccWithNormTemplate(sample, LOADING_GRABEGG_NORM);
+        return Math.max(ncc1, ncc2) >= 0.72f;
+    }
+
+    /**
+     * Classifies the circular top-left minimap into OUTER_ISLAND (green vegetation / sailboat /
+     * bright beach) vs DUNGEON (grey orthogonal stonework, zero vegetation & zero sailboat).
+     */
+    MinimapZone classifyMinimapZone(int[] argb, int w, int h, float cx, float cy) {
+        if (argb == null || w <= h || h < 180) return MinimapZone.UNKNOWN;
+        float rMin = 0.025f * h;
+        float rMax = 0.086f * h;
+        float rMinSq = rMin * rMin;
+        float rMaxSq = rMax * rMax;
+        int step = Math.max(2, Math.round(0.0055f * h));
+        int maxR = (int) Math.ceil(rMax);
+
+        int total = 0, grn = 0, beach = 0, boatG = 0;
+        for (int dy = -maxR; dy <= maxR; dy += step) {
+            int sy = Math.round(cy + dy);
+            if (sy < 0 || sy >= h) continue;
+            int rowOff = sy * w;
+            int dy2 = dy * dy;
+            for (int dx = -maxR; dx <= maxR; dx += step) {
+                float d2 = dx * dx + dy2;
+                if (d2 < rMinSq || d2 > rMaxSq) continue;
+                int sx = Math.round(cx + dx);
+                if (sx < 0 || sx >= w) continue;
+                int px = argb[rowOff + sx];
+                int r = (px >> 16) & 0xff;
+                int g = (px >> 8) & 0xff;
+                int b = px & 0xff;
+                float lum = 0.299f * r + 0.587f * g + 0.114f * b;
+                total++;
+                if (g > r + 6 && g > b + 6 && lum > 40f) grn++;
+                if (lum > 185f && Math.abs(r - b) < 25) beach++;
+                if (g > r + 20 && g > b + 12 && g > 90) boatG++;
+            }
+        }
+        if (total < 24) return MinimapZone.UNKNOWN;
+        float grnRatio = grn / (float) total;
+        float beachRatio = beach / (float) total;
+        float boatRatio = boatG / (float) total;
+        if (grnRatio >= 0.014f || boatRatio >= 0.004f || (beachRatio >= 0.19f && grnRatio >= 0.005f)) {
+            return MinimapZone.OUTER_ISLAND;
+        }
+        if (grnRatio < 0.006f && boatRatio < 0.001f && beachRatio < 0.16f) {
+            return MinimapZone.DUNGEON;
+        }
+        return MinimapZone.UNKNOWN;
+    }
+
+    boolean detectOuterIslandBigMap(int[] argb, int w, int h) {
+        if (argb == null || w <= h || h < 180) return false;
+        float std = frameRgbStd(argb, w, h, Math.max(2, h / 120));
+        if (std < 31.0f || std > 46.5f) return false;
+
+        int step = Math.max(4, h / 90);
+        int x0 = Math.round(w * 0.15f), x1 = Math.round(w * 0.95f);
+        int y0 = Math.round(h * 0.06f), y1 = Math.round(h * 0.95f);
+        int total = 0, ocean = 0;
+        for (int y = y0; y < y1; y += step) {
+            int rowOff = y * w;
+            for (int x = x0; x < x1; x += step) {
+                int px = argb[rowOff + x];
+                int r = (px >> 16) & 0xff;
+                int g = (px >> 8) & 0xff;
+                int b = px & 0xff;
+                total++;
+                if (b > r + 15 && b > g + 4 && b > 65) ocean++;
+            }
+        }
+        if (total == 0 || (ocean / (float) total) < 0.55f) return false;
+        return !detectEggHeistExitDoor(argb, w, h) && locateMinimap(argb, w, h) == null;
     }
 
     boolean isFloor(int mapId, float mapX, float mapY) {

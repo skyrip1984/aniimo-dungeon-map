@@ -245,7 +245,7 @@ public final class SettingsActivity extends Activity {
 
         addSwitch(card, "自动跟随人物居中（雷达视角）", "tracking.follow", true);
         addSwitch(card, "实时动态重算路线与撤离建议", "tracking.dynamic_route", true);
-        addSwitch(card, "自动识别到地宫时弹出地图", "tracking.auto_expand", false);
+        addSwitch(card, "进地宫自动弹出地图（出外岛自动收起）", "tracking.auto_expand", true);
         addSwitch(card, "本局结算后转低功耗待机（下局免重复授权）", "tracking.standby_on_exit", true);
         addSliderUnit(card, "外岛后门回船预估耗时", "outer_back_sec", 20, 120, 55, "s");
 

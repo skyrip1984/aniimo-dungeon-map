@@ -67,12 +67,20 @@ public final class CaptureService extends Service {
     private DynamicRouter router;
     private final HudReader hudReader = new HudReader();
 
+    private enum Phase { STANDBY_WORLD, OUTER_ISLAND, IN_DUNGEON }
+
     private int capW, capH, realW, realH;
     private int[] pixelBuf;
     private volatile boolean stopping = false;
     private volatile long lastProcessedMs = 0L;
-    private boolean standbyMode = false;
+    private Phase phase = Phase.STANDBY_WORLD;
+    private boolean standbyMode = true;
     private long standbyEnteredAtMs = 0L;
+    private int sessionDungeonMapId = -1;
+    private boolean sawTransition = false;
+    private int outerConfirmStreak = 0;
+    private int dungeonConfirmStreak = 0;
+    private long noMinimapSinceMs = 0L;
 
     // Tracking session state (vision thread only)
     private int matchedMapId = -1;
@@ -242,7 +250,7 @@ public final class CaptureService extends Service {
                     imageReader.getSurface(), null, visionHandler
             );
 
-            matchedMapId = prefs.getInt("map", -1);
+            matchedMapId = -1;
             mapLockedByVision = false;
             framesReceived = 0L;
             lastDiagLogMs = 0L;
@@ -254,8 +262,15 @@ public final class CaptureService extends Service {
             prevMiniPatchMs = 0L;
             trailPoints.clear();
             manualRelocateRequested = false;
-            standbyMode = false;
+            phase = Phase.STANDBY_WORLD;
+            standbyMode = true;
             standbyEnteredAtMs = 0L;
+            lastProcessedMs = 0L;
+            sessionDungeonMapId = -1;
+            sawTransition = false;
+            outerConfirmStreak = 0;
+            dungeonConfirmStreak = 0;
+            noMinimapSinceMs = 0L;
             LiveTrackingState.setForceReplanCallback(() -> {
                 Handler h = visionHandler;
                 if (h != null && !stopping) {
@@ -272,9 +287,9 @@ public final class CaptureService extends Service {
                 manualRelocateRequested = true;
             });
             LiveTrackingState.publish(new LiveTrackingState.Snapshot(
-                    true, matchedMapId, false, 0f, 0f, 0f, 0f,
+                    true, -1, false, 0f, 0f, 0f, 0f,
                     -1, -1, 0, 300000, false, false, null, null,
-                    "等待录屏画面（请选整个屏幕）"
+                    "待机中·进入摸蛋玩法自动识别", false, true
             ));
             Toast.makeText(this, "实时识图追踪已开启", Toast.LENGTH_SHORT).show();
         } catch (RuntimeException error) {
@@ -371,7 +386,7 @@ public final class CaptureService extends Service {
             image = reader.acquireLatestImage();
             if (image == null || stopping) return;
             long now = SystemClock.elapsedRealtime();
-            long interval = standbyMode ? STANDBY_INTERVAL_MS : MIN_INTERVAL_MS;
+            long interval = (phase == Phase.STANDBY_WORLD && lastProcessedMs > 0L) ? STANDBY_INTERVAL_MS : MIN_INTERVAL_MS;
             if (now - lastProcessedMs < interval) return;
             lastProcessedMs = now;
 
@@ -410,7 +425,7 @@ public final class CaptureService extends Service {
             int activeW = x1 - x0 + 1;
             int activeH = y1 - y0 + 1;
             if (activeW <= activeH || activeH < 180) {
-                if (standbyMode) return;
+                if (phase == Phase.STANDBY_WORLD) return;
                 matchEndStreak = 0;
                 lastDiagStage = "portrait(" + activeW + "x" + activeH + ")";
                 maybeLogDiag(now);
@@ -424,25 +439,53 @@ public final class CaptureService extends Service {
                     System.arraycopy(pixelBuf, (y0 + y) * w + x0, useBuf, y * activeW, activeW);
                 }
             }
-            if (standbyMode) {
-                if (now - standbyEnteredAtMs < STANDBY_WAKE_COOLDOWN_MS) return;
+            if (phase == Phase.STANDBY_WORLD) {
+                if (standbyEnteredAtMs > 0L && now - standbyEnteredAtMs < STANDBY_WAKE_COOLDOWN_MS) return;
                 ensureEnginesLoaded();
-                if (matcher != null
-                        && !matcher.detectMatchEndScreen(useBuf, activeW, activeH)
-                        && (matcher.matchBigMap(useBuf, activeW, activeH) != null
-                            || matcher.detectEggHeistHud(useBuf, activeW, activeH))) {
+                if (matcher == null || router == null) return;
+                if (matcher.detectMatchEndScreen(useBuf, activeW, activeH)) return;
+
+                if (matcher.detectGrabEggLoadingScreen(useBuf, activeW, activeH)) {
+                    phase = Phase.OUTER_ISLAND;
                     standbyMode = false;
-                    matchEndStreak = 0;
-                    mapLockedByVision = false;
-                    hasPosition = false;
-                    prevMiniPatch = null;
-                    prevMiniPatchMs = 0L;
-                    trailPoints.clear();
-                    manualRelocateRequested = false;
-                    android.util.Log.i("AniimoCapture", "Detected Egg Heist HUD — waking up from standby");
+                    sawTransition = true;
+                    outerConfirmStreak = 0;
+                    dungeonConfirmStreak = 0;
+                    noMinimapSinceMs = now;
+                    lastDiagStage = "wake_loading";
+                    maybeLogDiag(now);
+                    publishCurrent(false, "正在进入摸蛋玩法…");
                     mainHandler.post(() -> Toast.makeText(
-                            CaptureService.this, "已进入摸蛋玩法，自动恢复识图追踪", Toast.LENGTH_SHORT).show());
+                            CaptureService.this, "检测到摸蛋读条，已就绪", Toast.LENGTH_SHORT).show());
+                    return;
+                }
+                if (matcher.matchBigMap(useBuf, activeW, activeH) != null) {
+                    phase = Phase.IN_DUNGEON;
+                    standbyMode = false;
+                    sawTransition = false;
+                    outerConfirmStreak = 0;
+                    dungeonConfirmStreak = 0;
                     processFrame(useBuf, activeW, activeH, now);
+                    return;
+                }
+                if (matcher.detectEggHeistModeHud(useBuf, activeW, activeH)) {
+                    VisionMatcher.MinimapAnchor a = matcher.locateMinimap(useBuf, activeW, activeH);
+                    VisionMatcher.MinimapZone z = (a != null)
+                            ? matcher.classifyMinimapZone(useBuf, activeW, activeH, a.cx, a.cy)
+                            : VisionMatcher.MinimapZone.UNKNOWN;
+                    standbyMode = false;
+                    sawTransition = false;
+                    outerConfirmStreak = 0;
+                    dungeonConfirmStreak = 0;
+                    if (z == VisionMatcher.MinimapZone.DUNGEON) {
+                        phase = Phase.IN_DUNGEON;
+                        processFrame(useBuf, activeW, activeH, now);
+                    } else {
+                        phase = Phase.OUTER_ISLAND;
+                        lastDiagStage = "wake_outer";
+                        maybeLogDiag(now);
+                        publishCurrent(false, "外岛中·进地宫后自动开启地图");
+                    }
                 }
                 return;
             }
@@ -488,9 +531,11 @@ public final class CaptureService extends Service {
             lastLoggedStage = lastDiagStage;
             android.util.Log.i("AniimoCapture", "frames=" + framesReceived
                     + " cap=" + capW + "x" + capH
+                    + " phase=" + phase
                     + " stage=" + lastDiagStage
                     + " locked=" + mapLockedByVision
                     + " map=" + matchedMapId
+                    + " sess=" + sessionDungeonMapId
                     + " anchor=(" + Math.round(lastAnchorX) + "," + Math.round(lastAnchorY) + ")"
                     + " pos=(" + Math.round(playerX) + "," + Math.round(playerY) + ")"
                     + " global=" + lastTrackGlobal
@@ -503,8 +548,7 @@ public final class CaptureService extends Service {
         ensureEnginesLoaded();
         if (matcher == null || router == null) return;
 
-        // Step A0: Stop/standby ONLY on the end-of-match settlement screen (探险成功 / 探险失败).
-        // Never stop just because chests/bosses/menus temporarily hide the top-right HUD icons.
+        // Step A0a: Stop/standby ONLY on the end-of-match settlement screen (探险成功 / 探险失败).
         if (matcher.detectMatchEndScreen(argb, w, h)) {
             matchEndStreak++;
             lastDiagStage = "match_end:" + matchEndStreak;
@@ -515,6 +559,79 @@ public final class CaptureService extends Service {
             return;
         }
         matchEndStreak = 0;
+
+        // Step A0b: GrabEgg loading screen signals outer<->dungeon scene transition.
+        if (matcher.detectGrabEggLoadingScreen(argb, w, h)) {
+            sawTransition = true;
+            outerConfirmStreak = 0;
+            dungeonConfirmStreak = 0;
+            prevMiniPatch = null;
+            noMinimapSinceMs = nowMs;
+            lastDiagStage = "loading_grabegg";
+            maybeLogDiag(nowMs);
+            publishCurrent(false, "切换场景读条中…");
+            return;
+        }
+
+        // Branch 1: OUTER_ISLAND — never run 22-map dungeon matching or position tracking here.
+        if (phase == Phase.OUTER_ISLAND) {
+            VisionMatcher.BigMapResult bigMatch = matcher.matchBigMap(argb, w, h);
+            if (bigMatch != null) {
+                phase = Phase.IN_DUNGEON;
+                sawTransition = false;
+                dungeonConfirmStreak = 0;
+                outerConfirmStreak = 0;
+                lastDiagStage = "bigmap:" + bigMatch.mapId;
+                maybeLogDiag(nowMs);
+                applyMatchedMap(bigMatch.mapId, true, false, nowMs);
+                return;
+            }
+            VisionMatcher.MinimapAnchor oa = matcher.locateMinimap(argb, w, h);
+            if (oa == null) {
+                tickClocks(nowMs);
+                if (noMinimapSinceMs == 0L) noMinimapSinceMs = nowMs;
+                if (VisionMatcher.frameRgbStd(argb, w, h, Math.max(2, h / 120)) < 22f) {
+                    sawTransition = true;
+                }
+                lastDiagStage = "outer_no_mini";
+                maybeLogDiag(nowMs);
+                publishCurrent(false, sessionDungeonMapId > 0
+                        ? ("外岛中·再次进地宫自动恢复 " + sessionDungeonMapId)
+                        : "外岛中·进地宫后自动开启地图");
+                return;
+            }
+            noMinimapSinceMs = 0L;
+            VisionMatcher.MinimapZone oz = matcher.classifyMinimapZone(argb, w, h, oa.cx, oa.cy);
+            if (oz == VisionMatcher.MinimapZone.DUNGEON) {
+                dungeonConfirmStreak++;
+                outerConfirmStreak = 0;
+                int needed = sawTransition ? 1 : 2;
+                if (dungeonConfirmStreak >= needed) {
+                    enterDungeonFromOuter(nowMs);
+                    // Fall through immediately to IN_DUNGEON logic on this frame!
+                } else {
+                    lastDiagStage = "outer_to_dg:" + dungeonConfirmStreak;
+                    maybeLogDiag(nowMs);
+                    publishCurrent(false, "确认进入地宫中…");
+                    return;
+                }
+            } else {
+                dungeonConfirmStreak = 0;
+                sawTransition = false;
+                lastDiagStage = "outer_island";
+                maybeLogDiag(nowMs);
+                publishCurrent(false, sessionDungeonMapId > 0
+                        ? ("外岛中·再次进地宫自动恢复 " + sessionDungeonMapId)
+                        : "外岛中·进地宫后自动开启地图");
+                return;
+            }
+        }
+
+        // Branch 2: IN_DUNGEON — detect returning to outer island big map immediately.
+        if (matcher.detectOuterIslandBigMap(argb, w, h)) {
+            enterOuterIsland(nowMs);
+            return;
+        }
 
         // Compute exclusion rectangle for our own expanded overlay in capture coords.
         Rect overlayRect = LiveTrackingState.getExpandedOverlayRect();
@@ -564,6 +681,11 @@ public final class CaptureService extends Service {
         VisionMatcher.MinimapAnchor anchor = matcher.locateMinimap(argb, w, h);
         if (anchor == null) {
             tickClocks(nowMs);
+            if (noMinimapSinceMs == 0L) noMinimapSinceMs = nowMs;
+            if (nowMs - noMinimapSinceMs >= 1000L
+                    && VisionMatcher.frameRgbStd(argb, w, h, Math.max(2, h / 120)) < 22f) {
+                sawTransition = true;
+            }
             lastAnchorX = -1f;
             lastAnchorY = -1f;
             lastTrackGlobal = false;
@@ -580,9 +702,23 @@ public final class CaptureService extends Service {
             }
             return;
         }
+        noMinimapSinceMs = 0L;
         lastAnchorX = anchor.cx;
         lastAnchorY = anchor.cy;
         headingDeg = anchor.headingDeg;
+
+        // Detect returning from dungeon back to outer island (preserves sessionDungeonMapId!).
+        VisionMatcher.MinimapZone curZone = matcher.classifyMinimapZone(argb, w, h, anchor.cx, anchor.cy);
+        if (curZone == VisionMatcher.MinimapZone.OUTER_ISLAND) {
+            outerConfirmStreak++;
+            if (outerConfirmStreak >= (sawTransition ? 1 : 2)) {
+                enterOuterIsland(nowMs);
+                return;
+            }
+        } else {
+            outerConfirmStreak = 0;
+            sawTransition = false;
+        }
 
         // Read HUD timer / tide / shell coins (fallback smoothly to monotonic countdown).
         HudReader.Reading hud = hudReader.read(argb, w, h, anchor.cx, anchor.cy);
@@ -659,9 +795,18 @@ public final class CaptureService extends Service {
 
         VisionMatcher.TrackResult tr = null;
         if (!hasPosition) {
-            // Try entrance-local first; if weak (< 0.65), immediately run unbiased global search
-            // so opening the big map mid-dungeon locates the player on the very first frame.
-            tr = matcher.trackMinimap(matchedMapId, argb, w, h, anchor.cx, anchor.cy, playerX, playerY, 96f, false);
+            // Try BOTH entrance and exit portals first (handles front/back re-entry in 1 frame);
+            // if weak (< 0.65), run one initial global search.
+            VisionMatcher.MapGrid mg = matcher.grid(matchedMapId);
+            if (mg != null) {
+                VisionMatcher.TrackResult trEnt = matcher.trackMinimap(
+                        matchedMapId, argb, w, h, anchor.cx, anchor.cy, mg.entranceX, mg.entranceY, 96f, false);
+                VisionMatcher.TrackResult trExt = matcher.trackMinimap(
+                        matchedMapId, argb, w, h, anchor.cx, anchor.cy, mg.exitX, mg.exitY, 96f, false);
+                tr = (trEnt != null && (trExt == null || trEnt.ncc >= trExt.ncc)) ? trEnt : trExt;
+            } else {
+                tr = matcher.trackMinimap(matchedMapId, argb, w, h, anchor.cx, anchor.cy, playerX, playerY, 96f, false);
+            }
             if (tr == null || tr.ncc < 0.65f) {
                 VisionMatcher.TrackResult gtr = matcher.trackMinimap(
                         matchedMapId, argb, w, h, anchor.cx, anchor.cy, -1f, -1f, 96f, true);
@@ -795,11 +940,93 @@ public final class CaptureService extends Service {
         }
     }
 
+    private void enterDungeonFromOuter(long nowMs) {
+        phase = Phase.IN_DUNGEON;
+        sawTransition = false;
+        dungeonConfirmStreak = 0;
+        outerConfirmStreak = 0;
+        noMinimapSinceMs = 0L;
+        if (sessionDungeonMapId > 0 && matcher != null && matcher.hasMap(sessionDungeonMapId)) {
+            matchedMapId = sessionDungeonMapId;
+            mapLockedByVision = true;
+            hasPosition = false;
+            lowNccStreak = 0;
+            prevMiniPatch = null;
+            prevMiniPatchMs = 0L;
+            trailPoints.clear();
+            manualRelocateRequested = false;
+            prefs.edit().putInt("map", sessionDungeonMapId).apply();
+            final int rid = sessionDungeonMapId;
+            mainHandler.post(() -> {
+                if (OverlayService.isRunning()) {
+                    try {
+                        startService(new Intent(CaptureService.this, OverlayService.class)
+                                .setAction(OverlayService.EXPAND_MAP));
+                    } catch (RuntimeException ignored) {
+                    }
+                }
+                Toast.makeText(CaptureService.this, "已返回地宫 " + rid + "，恢复定位", Toast.LENGTH_SHORT).show();
+            });
+        } else {
+            mapLockedByVision = false;
+            hasPosition = false;
+            matchedMapId = -1;
+            lowNccStreak = 0;
+            prevMiniPatch = null;
+            prevMiniPatchMs = 0L;
+            trailPoints.clear();
+            manualRelocateRequested = false;
+        }
+    }
+
+    private void enterOuterIsland(long nowMs) {
+        phase = Phase.OUTER_ISLAND;
+        standbyMode = false;
+        hasPosition = false;
+        prevMiniPatch = null;
+        prevMiniPatchMs = 0L;
+        trailPoints.clear();
+        lowNccStreak = 0;
+        sawTransition = false;
+        outerConfirmStreak = 0;
+        dungeonConfirmStreak = 0;
+        noMinimapSinceMs = 0L;
+        manualRelocateRequested = false;
+        // Intentionally preserve sessionDungeonMapId and visitedRooms for multi-trip egg carrying!
+        lastDiagStage = "to_outer";
+        maybeLogDiag(nowMs);
+        LiveTrackingState.publish(new LiveTrackingState.Snapshot(
+                true, sessionDungeonMapId, false, 0f, 0f, 0f, 0f,
+                lastRemainSec, lastTideSec, lastCoins, lastCoinGoal,
+                LiveTrackingState.isForceExtract(), false, lastPlan, visitedRooms,
+                sessionDungeonMapId > 0
+                        ? ("外岛中·再次进地宫自动恢复 " + sessionDungeonMapId)
+                        : "外岛中·进地宫后自动开启地图",
+                false, false, null
+        ));
+        mainHandler.post(() -> {
+            if (OverlayService.isRunning()) {
+                try {
+                    startService(new Intent(CaptureService.this, OverlayService.class)
+                            .setAction(OverlayService.COLLAPSE));
+                } catch (RuntimeException ignored) {
+                }
+            }
+            Toast.makeText(CaptureService.this, "已回到外岛，地图已自动收起", Toast.LENGTH_SHORT).show();
+        });
+    }
+
     private void handleMatchEnded(long nowMs) {
         boolean keepStandby = prefs.getBoolean("tracking.standby_on_exit", true);
         if (keepStandby) {
+            phase = Phase.STANDBY_WORLD;
             standbyMode = true;
             standbyEnteredAtMs = nowMs;
+            sessionDungeonMapId = -1;
+            sawTransition = false;
+            outerConfirmStreak = 0;
+            dungeonConfirmStreak = 0;
+            noMinimapSinceMs = 0L;
             matchEndStreak = 0;
             mapLockedByVision = false;
             hasPosition = false;
@@ -870,7 +1097,14 @@ public final class CaptureService extends Service {
         }
         boolean newlyLocked = !mapLockedByVision;
         boolean changed = (mapId != matchedMapId);
+        phase = Phase.IN_DUNGEON;
+        standbyMode = false;
+        sawTransition = false;
+        outerConfirmStreak = 0;
+        dungeonConfirmStreak = 0;
+        noMinimapSinceMs = 0L;
         mapLockedByVision = true;
+        sessionDungeonMapId = mapId;
         if (fromManual || changed || newlyLocked) {
             matchedMapId = mapId;
             if (!fromManual) {
@@ -886,7 +1120,6 @@ public final class CaptureService extends Service {
             trailPoints.clear();
             manualRelocateRequested = false;
             matchEndStreak = 0;
-            standbyMode = false;
             standbyEnteredAtMs = 0L;
             candidateMiniMapId = -1;
             candidateMiniStreak = 0;
@@ -900,8 +1133,16 @@ public final class CaptureService extends Service {
             final String msg = fromManual
                     ? ("已锁定追踪地宫 " + mapId)
                     : ("已自动识别地宫 " + mapId);
-            mainHandler.post(() -> Toast.makeText(
-                    CaptureService.this, msg, Toast.LENGTH_SHORT).show());
+            mainHandler.post(() -> {
+                if (!fromManual && OverlayService.isRunning()) {
+                    try {
+                        startService(new Intent(CaptureService.this, OverlayService.class)
+                                .setAction(OverlayService.EXPAND_MAP));
+                    } catch (RuntimeException ignored) {
+                    }
+                }
+                Toast.makeText(CaptureService.this, msg, Toast.LENGTH_SHORT).show();
+            });
         } else if (fromBigMap && !hasPosition) {
             publishCurrent(false, "已识别地宫 " + mapId + " · 等待小地图定位");
         }

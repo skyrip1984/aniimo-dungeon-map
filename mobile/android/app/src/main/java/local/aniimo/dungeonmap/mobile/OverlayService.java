@@ -47,6 +47,7 @@ public final class OverlayService extends Service {
     static final String START = "local.aniimo.mobile.START";
     static final String STOP = "local.aniimo.mobile.STOP";
     static final String COLLAPSE = "local.aniimo.mobile.COLLAPSE";
+    static final String EXPAND_MAP = "local.aniimo.mobile.EXPAND_MAP";
     static final String UNLOCK = "local.aniimo.mobile.UNLOCK";
 
     private static volatile boolean running = false;
@@ -82,7 +83,7 @@ public final class OverlayService extends Service {
         if (snapshot.captureActive && snapshot.matchedMapId > 0 && snapshot.matchedMapId != lastMatchedMapId) {
             lastMatchedMapId = snapshot.matchedMapId;
             panel.reload();
-            if (!expanded && prefs.getBoolean("tracking.auto_expand", false)) {
+            if (!expanded && prefs.getBoolean("tracking.auto_expand", true)) {
                 expandFromMenu(false);
             }
         } else if (!snapshot.captureActive) {
@@ -168,6 +169,13 @@ public final class OverlayService extends Service {
         }
         if (COLLAPSE.equals(action)) {
             if (root != null) collapseImmediately();
+            return START_NOT_STICKY;
+        }
+        if (EXPAND_MAP.equals(action)) {
+            if (root != null && !destroyed && prefs.getBoolean("tracking.auto_expand", true)) {
+                if (panel != null) panel.reload();
+                if (!expanded) expandFromMenu(false);
+            }
             return START_NOT_STICKY;
         }
         if (UNLOCK.equals(action)) {
