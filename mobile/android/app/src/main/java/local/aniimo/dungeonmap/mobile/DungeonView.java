@@ -58,7 +58,7 @@ final class DungeonView extends View {
     private MapRepository.Dungeon map;
     private Bitmap bitmap;
     private boolean failed = false, moved = false, multi = false, loadedWireframe = false;
-    private boolean followPaused = false;
+    private boolean followPaused = false, outerInitialFocused = false;
     private LiveTrackingState.Snapshot liveSnapshot = LiveTrackingState.Snapshot.inactive();
     private int pointer = -1, generation = 0;
     private float scale = 1, fitScale = 1, tx = 0, ty = 0, lastX, lastY, startX, startY;
@@ -157,13 +157,22 @@ final class DungeonView extends View {
         setContentDescription("地宫地图。单击收起、拖动移动、双指缩放。");
     }
 
+    int currentMapId() {
+        return map != null ? map.id : -1;
+    }
+
+    boolean isOuterIsland() {
+        return map != null && map.outerIsland;
+    }
+
     void reload() {
         MapRepository.Dungeon next = repo.selected();
-        boolean wantWire = prefs.getBoolean("wireframe", true);
+        boolean wantWire = !next.outerIsland && prefs.getBoolean("wireframe", true);
         if (map == null || next.id != map.id || wantWire != loadedWireframe) {
             boolean mapChanged = map == null || next.id != map.id;
             map = next;
             loadedWireframe = wantWire;
+            if (mapChanged) outerInitialFocused = false;
             bitmap = null;
             failed = false;
             int token = ++generation;
@@ -179,14 +188,55 @@ final class DungeonView extends View {
         invalidate();
     }
 
+    void focusOuterIslandOnPlayer() {
+        if (map == null || !map.outerIsland || !liveSnapshot.hasPosition
+                || liveSnapshot.matchedMapId != map.id || getWidth() == 0 || getHeight() == 0) {
+            return;
+        }
+        float px = liveSnapshot.playerX;
+        float py = liveSnapshot.playerY;
+        float[] targetBounds = null;
+        for (float[] ab : map.areaBounds) {
+            if (px >= ab[0] && px <= ab[2] && py >= ab[1] && py <= ab[3]) {
+                targetBounds = ab;
+                break;
+            }
+        }
+        if (fitScale <= 0f) {
+            float[] b = map.viewBounds;
+            fitScale = Math.max(.01f, Math.min((getWidth() - dp26) / (b[2] - b[0]), (getHeight() - dp26) / (b[3] - b[1])));
+        }
+        float desiredScale;
+        if (targetBounds != null) {
+            float iw = Math.max(400f, targetBounds[2] - targetBounds[0]);
+            float ih = Math.max(400f, targetBounds[3] - targetBounds[1]);
+            desiredScale = Math.min((getWidth() - dp26) / iw, (getHeight() - dp26) / ih);
+        } else {
+            desiredScale = fitScale * 3.0f;
+        }
+        scale = Math.max(fitScale, Math.min(fitScale * MAX_ZOOM, desiredScale));
+        tx = getWidth() / 2f - px * scale;
+        ty = getHeight() / 2f - py * scale;
+        limitPan();
+        outerInitialFocused = true;
+        followPaused = false;
+        invalidate();
+        notifyZoomChanged();
+    }
+
     void onTrackingUpdated(LiveTrackingState.Snapshot s) {
         liveSnapshot = s != null ? s : LiveTrackingState.Snapshot.inactive();
         if (map != null && liveSnapshot.hasPosition && liveSnapshot.matchedMapId == map.id
-            && prefs.getBoolean("tracking.follow", true) && !followPaused && getZoomMultiplier() > 1.15f
             && getWidth() > 0 && getHeight() > 0) {
-            tx = getWidth() / 2f - liveSnapshot.playerX * scale;
-            ty = getHeight() / 2f - liveSnapshot.playerY * scale;
-            limitPan();
+            if (map.outerIsland && !outerInitialFocused) {
+                focusOuterIslandOnPlayer();
+                return;
+            }
+            if (prefs.getBoolean("tracking.follow", true) && !followPaused && getZoomMultiplier() > 1.15f) {
+                tx = getWidth() / 2f - liveSnapshot.playerX * scale;
+                ty = getHeight() / 2f - liveSnapshot.playerY * scale;
+                limitPan();
+            }
         }
         invalidate();
     }
@@ -195,6 +245,10 @@ final class DungeonView extends View {
         followPaused = false;
         if (map != null && liveSnapshot.hasPosition && liveSnapshot.matchedMapId == map.id
             && getWidth() > 0 && getHeight() > 0 && fitScale > 0f) {
+            if (map.outerIsland) {
+                focusOuterIslandOnPlayer();
+                return;
+            }
             if (getZoomMultiplier() < 1.3f) {
                 scale = Math.min(fitScale * MAX_ZOOM, fitScale * 2.2f);
                 notifyZoomChanged();
@@ -284,15 +338,16 @@ final class DungeonView extends View {
         for (MapRepository.Pin p : map.pins) {
             if (!(difficulty == 6 ? p.chaos : p.nightmare)
                 || (!supplements && p.supplement)
-                || !prefs.getBoolean("category." + p.category, true)) {
+                || (!map.outerIsland && !prefs.getBoolean("category." + p.category, true))) {
                 continue;
             }
             float x = tx + p.x * scale, y = ty + p.y * scale;
             boolean chest = p.category.startsWith("chest_");
             boolean randomKey = "key_random".equals(p.category);
-            boolean major = p.category.equals("egg") || p.category.equals("entrance") || p.category.equals("exit");
+            boolean major = p.category.equals("egg") || p.category.equals("entrance")
+                || p.category.equals("exit") || p.category.equals("boat");
             boolean subtleGold = loadedWireframe && p.category.equals("chest_gold");
-            float size = major ? dp23 : (randomKey ? dp16 : (subtleGold ? dp12 : dp17));
+            float size = major ? (map.outerIsland ? dp26 : dp23) : (randomKey ? dp16 : (subtleGold ? dp12 : dp17));
             if (x < -size || y < -size || x > getWidth() + size || y > getHeight() + size) continue;
             Bitmap icon = repo.icons.get(p.icon);
             if (icon != null) {
@@ -380,19 +435,20 @@ final class DungeonView extends View {
     private static boolean isKeyEdgeCategory(String cat) {
         return "exit".equals(cat)
             || "entrance".equals(cat)
+            || "boat".equals(cat)
             || "stellarys_boss".equals(cat)
             || "rock_boss".equals(cat)
             || "raye_boss".equals(cat);
     }
 
     private static int edgeColor(String cat) {
-        if ("exit".equals(cat)) return EXIT_EDGE_COLOR;
+        if ("exit".equals(cat) || "boat".equals(cat)) return EXIT_EDGE_COLOR;
         if ("entrance".equals(cat)) return ENTRANCE_EDGE_COLOR;
         return BOSS_EDGE_COLOR;
     }
 
     private static int edgeHalo(String cat) {
-        if ("exit".equals(cat)) return EXIT_EDGE_HALO;
+        if ("exit".equals(cat) || "boat".equals(cat)) return EXIT_EDGE_HALO;
         if ("entrance".equals(cat)) return ENTRANCE_EDGE_HALO;
         return BOSS_EDGE_HALO;
     }
@@ -412,7 +468,7 @@ final class DungeonView extends View {
             if (!isKeyEdgeCategory(p.category)) continue;
             if (!(difficulty == 6 ? p.chaos : p.nightmare)
                 || (!supplements && p.supplement)
-                || !prefs.getBoolean("category." + p.category, true)) {
+                || (!map.outerIsland && !prefs.getBoolean("category." + p.category, true))) {
                 continue;
             }
             float[] vb = map.viewBounds;

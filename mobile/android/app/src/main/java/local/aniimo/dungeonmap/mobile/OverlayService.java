@@ -90,6 +90,13 @@ public final class OverlayService extends Service {
             lastMatchedMapId = -1;
         }
         panel.onTrackingUpdated(snapshot);
+        if (peekView != null) {
+            if (snapshot.captureActive && snapshot.matchedMapId > 0
+                    && snapshot.matchedMapId != peekView.currentMapId()) {
+                peekView.reload();
+            }
+            peekView.onTrackingUpdated(snapshot);
+        }
     };
 
     private final AppOpsManager.OnOpChangedListener permissionChange = (op, name) -> {
@@ -1243,6 +1250,15 @@ public final class OverlayService extends Service {
         DungeonView pv = new DungeonView(visual);
         pv.setBackgroundColor(Color.TRANSPARENT);
         pv.reload();
+        final LiveTrackingState.Snapshot snap = LiveTrackingState.get();
+        pv.onTrackingUpdated(snap);
+        pv.post(() -> {
+            if (peekView == pv && snap.hasPosition && snap.matchedMapId == pv.currentMapId()) {
+                if (pv.isOuterIsland()) {
+                    pv.focusOuterIslandOnPlayer();
+                }
+            }
+        });
         OverlayGeometry.Box box = readPanelBox();
         WindowManager.LayoutParams pp = new WindowManager.LayoutParams(
             box.width, box.height,

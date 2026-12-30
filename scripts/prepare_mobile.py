@@ -15,6 +15,9 @@ ROOT = Path(__file__).resolve().parent.parent
 SOURCE = ROOT / 'exports/grab-eggs-data'
 OUTPUT = ROOT / 'mobile/android/app/src/main/assets/generated'
 MATCH_GRID_SIZE = 512
+OUTER_GRID_W = 1344
+OUTER_GRID_H = 576
+OUTER_GRID_SCALE = 4
 DEFAULT_FRONT_OUTER_SEC = 18
 DEFAULT_BACK_OUTER_SEC = 55
 
@@ -38,7 +41,7 @@ def _clean_dungeon_map(source_path, target_path):
     out[:, :, 3] = new_a
     out[new_a == 0, :3] = 0
     target_path.parent.mkdir(parents=True, exist_ok=True)
-    Image.fromarray(out).save(target_path, optimize=True)
+    Image.fromarray(out).save(target_path, compress_level=3)
 
 
 def _build_wireframe_map(source_path, target_path):
@@ -65,7 +68,7 @@ def _build_wireframe_map(source_path, target_path):
     out[halo] = [12, 28, 36, 175]
     out[contour] = [175, 242, 255, 225]
     target_path.parent.mkdir(parents=True, exist_ok=True)
-    Image.fromarray(out).save(target_path, optimize=True)
+    Image.fromarray(out).save(target_path, compress_level=3)
 
 
 def _load_planner_routes():
@@ -300,6 +303,91 @@ def _dedup_display_pins(pins):
     return kept
 
 
+def _encode_outer_grid(outer_meta, src_webp, target_path):
+    """Write big-endian RGB grid (1344x576, 1:4 scale vs 5376x2304) + island bounds."""
+    im = Image.open(src_webp).convert('RGB').resize(
+        (OUTER_GRID_W, OUTER_GRID_H), Image.Resampling.BILINEAR
+    )
+    arr = np.asarray(im, dtype=np.uint8)
+    assert arr.shape == (OUTER_GRID_H, OUTER_GRID_W, 3)
+    buf = bytearray()
+    buf.extend(struct.pack('>iiii', int(outer_meta['mapId']), OUTER_GRID_W, OUTER_GRID_H, OUTER_GRID_SCALE))
+    buf.extend(arr.tobytes())
+    areas = outer_meta.get('areas', [])
+    buf.extend(struct.pack('>i', len(areas)))
+    for a in areas:
+        b0, b1, b2, b3 = a['bounds']
+        min_gx = max(0, min(OUTER_GRID_W - 1, int(b0 // OUTER_GRID_SCALE)))
+        min_gy = max(0, min(OUTER_GRID_H - 1, int(b1 // OUTER_GRID_SCALE)))
+        max_gx = max(min_gx, min(OUTER_GRID_W - 1, int(b2 // OUTER_GRID_SCALE)))
+        max_gy = max(min_gy, min(OUTER_GRID_H - 1, int(b3 // OUTER_GRID_SCALE)))
+        buf.extend(struct.pack('>iiiii', int(a['areaId']), min_gx, min_gy, max_gx, max_gy))
+    target_path.write_bytes(bytes(buf))
+
+
+def _build_outer_island_entry(outer_meta):
+    map_id = int(outer_meta['mapId'])
+    w, h = int(outer_meta['size'][0]), int(outer_meta['size'][1])
+    boat_key = Path(outer_meta['boatIcon']).name
+    ent_key = 'Img_Map_Mark_Uderground_Front_Door.png'
+    ext_key = 'Img_Map_Mark_Uderground_Begin.png'
+
+    boat_by_id = {int(b['spawnerId']): b['pixel'] for b in outer_meta.get('boats', [])}
+    areas_out = []
+    pins_out = []
+    for b in outer_meta.get('boats', []):
+        bid = int(b['spawnerId'])
+        pins_out.append({
+            'id': f'{map_id}:boat:{bid}',
+            'category': 'boat',
+            'iconKey': boat_key,
+            'difficultyCandidates': [5, 6],
+            'pixel': b['pixel'],
+            'provenance': 'scene_reference',
+            'floor': 1,
+        })
+    for a in outer_meta.get('areas', []):
+        aid = int(a['areaId'])
+        ep = a['entrancePixel']
+        xp = a['exitPixel']
+        bp = boat_by_id.get(int(a['nearestFrontBoat']), ep)
+        areas_out.append({
+            'areaId': aid,
+            'bounds': a['bounds'],
+            'entrancePixel': ep,
+            'exitPixel': xp,
+            'boatPixel': bp,
+        })
+        pins_out.append({
+            'id': f'{map_id}:area:{aid}:entrance',
+            'category': 'entrance',
+            'iconKey': ent_key,
+            'difficultyCandidates': [5, 6],
+            'pixel': ep,
+            'provenance': 'scene_reference',
+            'floor': 1,
+        })
+        pins_out.append({
+            'id': f'{map_id}:area:{aid}:exit',
+            'category': 'exit',
+            'iconKey': ext_key,
+            'difficultyCandidates': [5, 6],
+            'pixel': xp,
+            'provenance': 'scene_reference',
+            'floor': 1,
+        })
+    return {
+        'id': map_id,
+        'size': [w, h],
+        'bounds': [0, 0, w, h],
+        'viewBounds': [0, 0, w, h],
+        'image': outer_meta['image'],
+        'wireImage': outer_meta['image'],
+        'areas': areas_out,
+        'pins': pins_out,
+    }
+
+
 def prepare():
     if OUTPUT.exists():
         shutil.rmtree(OUTPUT)
@@ -337,7 +425,28 @@ def prepare():
         source = SOURCE / asset['image']
         assert hashlib.sha256(source.read_bytes()).hexdigest() == asset['sha256']
         copy(source, asset['image'])
-    data = dict(maps=records, categories=CATEGORIES, icons=display_icons(catalog))
+
+    outer_meta = json.loads((SOURCE / 'outer-island.json').read_text(encoding='utf8'))
+    outer_img_src = SOURCE / outer_meta['image']
+    copy(outer_img_src, outer_meta['image'])
+    boat_icon_rel = outer_meta['boatIcon']
+    boat_icon_key = Path(boat_icon_rel).name
+    copy(SOURCE / boat_icon_rel, boat_icon_rel)
+
+    icons_payload = display_icons(catalog)
+    icons_payload['assets'][boat_icon_key] = {'image': boat_icon_rel}
+    icons_payload['categories']['boat'] = boat_icon_key
+
+    outer_grid_path = OUTPUT / 'outer_grid.bin'
+    _encode_outer_grid(outer_meta, outer_img_src, outer_grid_path)
+    expected.add('outer_grid.bin')
+
+    data = dict(
+        maps=records,
+        categories=dict(CATEGORIES, boat='撤离船'),
+        icons=icons_payload,
+        outerIsland=_build_outer_island_entry(outer_meta),
+    )
     (OUTPUT / 'maps.json').write_text(json.dumps(data, ensure_ascii=False, separators=(',', ':')), encoding='utf8')
     expected.add('maps.json')
     routes_payload = _load_planner_routes()
@@ -359,9 +468,11 @@ def prepare():
     shutil.copyfile(ROOT / 'mobile/icon.png', icons / 'generated_app_icon.png')
     shutil.copyfile(SOURCE / 'icons/Img_Map_Mark_GrabEgg_Lair.png', icons / 'generated_egg.png')
     print(
-        f'Android: {len(records)} maps, {sum(len(m["pins"]) for m in records)} candidates, '
+        f'Android: {len(records)} maps + outer island {outer_meta["mapId"]}, '
+        f'{sum(len(m["pins"]) for m in records)} candidates, '
         f'{len(routes_payload)} route sets, {len(expected)} asset files '
-        f'(match_grids={grids_path.stat().st_size:,}B, nav={nav_path.stat().st_size:,}B).'
+        f'(match_grids={grids_path.stat().st_size:,}B, outer_grid={outer_grid_path.stat().st_size:,}B, '
+        f'nav={nav_path.stat().st_size:,}B).'
     )
 
 

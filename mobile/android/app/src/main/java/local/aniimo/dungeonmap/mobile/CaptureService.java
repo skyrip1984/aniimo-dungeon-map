@@ -47,12 +47,13 @@ public final class CaptureService extends Service {
     private static final String EXTRA_RESULT_CODE = "resultCode";
     private static final String EXTRA_RESULT_DATA = "resultData";
 
+    static final int OUTER_ISLAND_ID = 3005;
     private static final String CHANNEL = "vision-capture";
     private static final int CAPTURE_NOTICE = 42;
     private static final long MIN_INTERVAL_MS = 650L;
     private static final long STANDBY_INTERVAL_MS = 2500L;
     private static final long STANDBY_WAKE_COOLDOWN_MS = 6000L;
-    private static final long TRANSITION_WINDOW_MS = 10000L;
+    private static final long TRANSITION_WINDOW_MS = 12000L;
     private static final float ROOM_VISIT_RADIUS_PX = 85f;
     private static final float SMOOTH_ALPHA = 0.55f;
     private static final int MATCH_END_CONFIRM_FRAMES = 2;
@@ -75,6 +76,7 @@ public final class CaptureService extends Service {
     private volatile boolean stopping = false;
     private volatile long lastProcessedMs = 0L;
     private Phase phase = Phase.STANDBY_WORLD;
+    private Phase transitionFromPhase = Phase.STANDBY_WORLD;
     private boolean standbyMode = true;
     private long standbyEnteredAtMs = 0L;
     private int sessionDungeonMapId = -1;
@@ -82,9 +84,16 @@ public final class CaptureService extends Service {
     private long transitionWindowUntilMs = 0L;
     private int outerConfirmStreak = 0;
     private int outerBigMapStreak = 0;
+    private int outerStayConfirmStreak = 0;
+    private int outerInDgConfirmStreak = 0;
+    private int outerRescueStreak = 0;
+    private int outerMissStreak = 0;
     private int dungeonConfirmStreak = 0;
     private int dungeonStableFrames = 0;
     private long noMinimapSinceMs = 0L;
+    private boolean hasOuterPosition = false;
+    private float outerX = 0f, outerY = 0f;
+    private final java.util.ArrayList<Float> outerTrailPoints = new java.util.ArrayList<>();
 
     // Tracking session state (vision thread only)
     private int matchedMapId = -1;
@@ -267,6 +276,7 @@ public final class CaptureService extends Service {
             trailPoints.clear();
             manualRelocateRequested = false;
             phase = Phase.STANDBY_WORLD;
+            transitionFromPhase = Phase.STANDBY_WORLD;
             standbyMode = true;
             standbyEnteredAtMs = 0L;
             lastProcessedMs = 0L;
@@ -275,9 +285,17 @@ public final class CaptureService extends Service {
             transitionWindowUntilMs = 0L;
             outerConfirmStreak = 0;
             outerBigMapStreak = 0;
+            outerStayConfirmStreak = 0;
+            outerInDgConfirmStreak = 0;
+            outerRescueStreak = 0;
+            outerMissStreak = 0;
             dungeonConfirmStreak = 0;
             dungeonStableFrames = 0;
             noMinimapSinceMs = 0L;
+            hasOuterPosition = false;
+            outerX = 0f;
+            outerY = 0f;
+            outerTrailPoints.clear();
             LiveTrackingState.setForceReplanCallback(() -> {
                 Handler h = visionHandler;
                 if (h != null && !stopping) {
@@ -374,13 +392,18 @@ public final class CaptureService extends Service {
                 try (InputStream in = openGeneratedAsset("match_grids.bin")) {
                     matcher = VisionMatcher.loadFromStream(in, repo.maps);
                 }
+                try (InputStream in = openGeneratedAsset("outer_grid.bin")) {
+                    matcher.setOuterGrid(VisionMatcher.loadOuterGrid(in));
+                } catch (Exception outerErr) {
+                    android.util.Log.w("AniimoCapture", "Outer grid not loaded", outerErr);
+                }
             }
             if (router == null) {
                 try (InputStream in = openGeneratedAsset("nav.json")) {
                     router = DynamicRouter.loadFromStream(in);
                 }
             }
-            android.util.Log.i("AniimoCapture", "Loaded vision matcher & nav router");
+            android.util.Log.i("AniimoCapture", "Loaded vision matcher (outer=" + matcher.hasOuterGrid() + ") & nav router");
         } catch (Exception error) {
             android.util.Log.e("AniimoCapture", "Failed loading vision/nav assets", error);
             publishCurrent(false, "识图数据加载失败");
@@ -453,14 +476,12 @@ public final class CaptureService extends Service {
                 if (matcher.detectMatchEndScreen(useBuf, activeW, activeH)) return;
 
                 if (matcher.detectGrabEggLoadingScreen(useBuf, activeW, activeH)) {
+                    transitionFromPhase = Phase.STANDBY_WORLD;
                     phase = Phase.OUTER_ISLAND;
                     standbyMode = false;
                     sawTransition = true;
                     transitionWindowUntilMs = now + TRANSITION_WINDOW_MS;
-                    outerConfirmStreak = 0;
-                    outerBigMapStreak = 0;
-                    dungeonConfirmStreak = 0;
-                    dungeonStableFrames = 0;
+                    resetTransitionStreaks();
                     noMinimapSinceMs = now;
                     lastDiagStage = "wake_loading";
                     maybeLogDiag(now);
@@ -469,39 +490,59 @@ public final class CaptureService extends Service {
                             CaptureService.this, "检测到摸蛋读条，已就绪", Toast.LENGTH_SHORT).show());
                     return;
                 }
-                if (matcher.matchBigMap(useBuf, activeW, activeH) != null) {
+                VisionMatcher.BigMapResult dgBig = matcher.matchBigMap(useBuf, activeW, activeH);
+                if (dgBig != null) {
                     phase = Phase.IN_DUNGEON;
                     standbyMode = false;
                     sawTransition = false;
                     transitionWindowUntilMs = 0L;
-                    outerConfirmStreak = 0;
-                    outerBigMapStreak = 0;
-                    dungeonConfirmStreak = 0;
-                    dungeonStableFrames = 0;
-                    processFrame(useBuf, activeW, activeH, now);
+                    resetTransitionStreaks();
+                    applyMatchedMap(dgBig.mapId, true, false, now);
                     return;
                 }
-                if (matcher.detectEggHeistModeHud(useBuf, activeW, activeH)) {
-                    VisionMatcher.MinimapAnchor a = matcher.locateMinimap(useBuf, activeW, activeH);
-                    // Require the circular gameplay minimap so post-match bag/loot screens never wake standby.
-                    if (a == null) return;
-                    VisionMatcher.MinimapZone z = matcher.classifyMinimapZone(useBuf, activeW, activeH, a.cx, a.cy);
-                    standbyMode = false;
-                    sawTransition = false;
-                    transitionWindowUntilMs = 0L;
-                    outerConfirmStreak = 0;
-                    outerBigMapStreak = 0;
-                    dungeonConfirmStreak = 0;
-                    dungeonStableFrames = 0;
-                    if (z == VisionMatcher.MinimapZone.DUNGEON) {
-                        phase = Phase.IN_DUNGEON;
-                        processFrame(useBuf, activeW, activeH, now);
-                    } else {
-                        phase = Phase.OUTER_ISLAND;
-                        lastDiagStage = "wake_outer";
-                        maybeLogDiag(now);
-                        publishCurrent(false, "外岛中·进地宫后自动开启地图");
+                VisionMatcher.OuterMatchResult outerBig = matcher.matchOuterIslandBigMap(useBuf, activeW, activeH);
+                if (outerBig != null) {
+                    enterOuterIsland(now, outerBig.mapX, outerBig.mapY, true, true);
+                    return;
+                }
+                boolean hudMatch = matcher.detectEggHeistModeHud(useBuf, activeW, activeH);
+                VisionMatcher.MinimapAnchor a = matcher.locateMinimap(useBuf, activeW, activeH);
+                if (a == null) return;
+                if (!hudMatch) {
+                    if (matcher.scoreEggHeistExitDoor(useBuf, activeW, activeH) >= 0.62f) {
+                        HudReader.Reading r = hudReader.read(useBuf, activeW, activeH, a.cx, a.cy);
+                        hudMatch = r.remainSec >= 0;
                     }
+                }
+                if (!hudMatch) return;
+
+                VisionMatcher.OuterMatchResult outer = matcher.matchOuterIslandMinimap(
+                        useBuf, activeW, activeH, a.cx, a.cy, -1f, -1f, false);
+                VisionMatcher.MinimapMatchResult dg = matcher.matchMinimapEntrance(
+                        useBuf, activeW, activeH, a.cx, a.cy);
+                standbyMode = false;
+                sawTransition = false;
+                transitionWindowUntilMs = 0L;
+                resetTransitionStreaks();
+                if (outer != null && (dg == null || outer.rgbNcc >= dg.ncc)) {
+                    enterOuterIsland(now, outer.mapX, outer.mapY, true, true);
+                } else if (dg != null) {
+                    phase = Phase.IN_DUNGEON;
+                    applyMatchedMap(dg.mapId, false, false, now);
+                    playerX = dg.mapX;
+                    playerY = dg.mapY;
+                    hasPosition = true;
+                    lastNcc = dg.ncc;
+                    recordTrailPoint(playerX, playerY);
+                    checkVisitedRooms();
+                    replanAndPublish();
+                } else {
+                    phase = Phase.OUTER_ISLAND;
+                    matchedMapId = -1;
+                    hasOuterPosition = false;
+                    lastDiagStage = "wake_wait_zone";
+                    maybeLogDiag(now);
+                    publishCurrent(false, "玩法内·识别外岛或地宫中…");
                 }
                 return;
             }
@@ -578,12 +619,12 @@ public final class CaptureService extends Service {
 
         // Step A0b: GrabEgg loading screen signals outer<->dungeon scene transition.
         if (matcher.detectGrabEggLoadingScreen(argb, w, h)) {
+            if (!sawTransition) {
+                transitionFromPhase = phase;
+            }
             sawTransition = true;
             transitionWindowUntilMs = nowMs + TRANSITION_WINDOW_MS;
-            outerConfirmStreak = 0;
-            outerBigMapStreak = 0;
-            dungeonConfirmStreak = 0;
-            dungeonStableFrames = 0;
+            resetTransitionStreaks();
             prevMiniPatch = null;
             noMinimapSinceMs = nowMs;
             lastDiagStage = "loading_grabegg";
@@ -592,71 +633,22 @@ public final class CaptureService extends Service {
             return;
         }
 
-        // Branch 1: OUTER_ISLAND — never run 22-map dungeon matching or position tracking here.
+        // Branch 1: OUTER_ISLAND — show real outer-island map (3005) + live position tracking.
         if (phase == Phase.OUTER_ISLAND) {
-            VisionMatcher.BigMapResult bigMatch = matcher.matchBigMap(argb, w, h);
-            if (bigMatch != null) {
-                phase = Phase.IN_DUNGEON;
-                sawTransition = false;
-                transitionWindowUntilMs = 0L;
-                dungeonConfirmStreak = 0;
-                dungeonStableFrames = 0;
-                outerConfirmStreak = 0;
-                outerBigMapStreak = 0;
-                lastDiagStage = "bigmap:" + bigMatch.mapId;
-                maybeLogDiag(nowMs);
-                applyMatchedMap(bigMatch.mapId, true, false, nowMs);
-                return;
-            }
-            VisionMatcher.MinimapAnchor oa = matcher.locateMinimap(argb, w, h);
-            if (oa == null) {
-                tickClocks(nowMs);
-                if (noMinimapSinceMs == 0L) noMinimapSinceMs = nowMs;
-                if (VisionMatcher.frameRgbStd(argb, w, h, Math.max(2, h / 120)) < 22f) {
-                    sawTransition = true;
-                    transitionWindowUntilMs = nowMs + TRANSITION_WINDOW_MS;
-                }
-                lastDiagStage = "outer_no_mini";
-                maybeLogDiag(nowMs);
-                publishCurrent(false, sessionDungeonMapId > 0
-                        ? ("外岛中·再次进地宫自动恢复 " + sessionDungeonMapId)
-                        : "外岛中·进地宫后自动开启地图");
-                return;
-            }
-            noMinimapSinceMs = 0L;
-            VisionMatcher.MinimapZone oz = matcher.classifyMinimapZone(argb, w, h, oa.cx, oa.cy);
-            if (oz == VisionMatcher.MinimapZone.DUNGEON) {
-                dungeonConfirmStreak++;
-                outerConfirmStreak = 0;
-                boolean inTrans = sawTransition || nowMs <= transitionWindowUntilMs;
-                boolean confirmed = inTrans
-                        ? (dungeonConfirmStreak >= 2)
-                        : (dungeonConfirmStreak >= 3 && matcher.detectEggHeistModeHud(argb, w, h));
-                if (confirmed) {
-                    enterDungeonFromOuter(nowMs);
-                    // Fall through immediately to IN_DUNGEON logic on this frame!
-                } else {
-                    lastDiagStage = "outer_to_dg:" + dungeonConfirmStreak;
-                    maybeLogDiag(nowMs);
-                    publishCurrent(false, "确认进入地宫中…");
-                    return;
-                }
-            } else {
-                dungeonConfirmStreak = 0;
-                lastDiagStage = "outer_island";
-                maybeLogDiag(nowMs);
-                publishCurrent(false, sessionDungeonMapId > 0
-                        ? ("外岛中·再次进地宫自动恢复 " + sessionDungeonMapId)
-                        : "外岛中·进地宫后自动开启地图");
-                return;
-            }
+            processOuterIslandFrame(argb, w, h, nowMs);
+            return;
         }
 
-        // Branch 2: IN_DUNGEON — require 2 consecutive outer-island big map frames to exit.
-        if (matcher.detectOuterIslandBigMap(argb, w, h)) {
+        // Branch 2: IN_DUNGEON — require real RGB outer-island big-map match to exit on big-map view.
+        // Never triggers on bag/loot/purple UI backgrounds!
+        boolean inTransitionFromDungeon = sawTransition
+                && transitionFromPhase == Phase.IN_DUNGEON
+                && nowMs <= transitionWindowUntilMs;
+        VisionMatcher.OuterMatchResult outerBig = matcher.matchOuterIslandBigMap(argb, w, h);
+        if (outerBig != null) {
             outerBigMapStreak++;
-            if (outerBigMapStreak >= 2) {
-                enterOuterIsland(nowMs);
+            if (inTransitionFromDungeon || outerBigMapStreak >= 2) {
+                enterOuterIsland(nowMs, outerBig.mapX, outerBig.mapY, false, true);
                 return;
             }
             lastDiagStage = "outer_big:" + outerBigMapStreak;
@@ -741,55 +733,25 @@ public final class CaptureService extends Service {
         lastAnchorY = anchor.cy;
         headingDeg = anchor.headingDeg;
 
-        // Only allow IN_DUNGEON -> OUTER_ISLAND via minimap immediately after a real scene
-        // transition (loading screen or >=700ms dark cut). Prevents green VFX/overlays from ping-ponging!
-        VisionMatcher.MinimapZone curZone = matcher.classifyMinimapZone(argb, w, h, anchor.cx, anchor.cy);
-        boolean inTransitionWindow = sawTransition || nowMs <= transitionWindowUntilMs;
-        if (inTransitionWindow && curZone == VisionMatcher.MinimapZone.OUTER_ISLAND) {
-            outerConfirmStreak++;
-            dungeonStableFrames = 0;
-            if (outerConfirmStreak >= 2) {
-                enterOuterIsland(nowMs);
+        // Read HUD timer / tide / shell coins (fallback smoothly to monotonic countdown).
+        readHudClocks(argb, w, h, anchor.cx, anchor.cy, nowMs);
+
+        // Immediately after a loading transition from IN_DUNGEON, check real RGB outer-island minimap.
+        if (inTransitionFromDungeon) {
+            VisionMatcher.OuterMatchResult outer = matcher.matchOuterIslandMinimap(
+                    argb, w, h, anchor.cx, anchor.cy, -1f, -1f, false);
+            if (outer != null) {
+                outerConfirmStreak++;
+                dungeonStableFrames = 0;
+                if (outerConfirmStreak >= 2) {
+                    enterOuterIsland(nowMs, outer.mapX, outer.mapY, false, true);
+                    return;
+                }
+                lastDiagStage = "dg_to_outer:" + outerConfirmStreak;
+                maybeLogDiag(nowMs);
                 return;
             }
-        } else if (curZone == VisionMatcher.MinimapZone.DUNGEON) {
             outerConfirmStreak = 0;
-            dungeonStableFrames++;
-            if (dungeonStableFrames >= 2) {
-                sawTransition = false;
-                transitionWindowUntilMs = 0L;
-            }
-        } else {
-            outerConfirmStreak = 0;
-        }
-
-        // Read HUD timer / tide / shell coins (fallback smoothly to monotonic countdown).
-        HudReader.Reading hud = hudReader.read(argb, w, h, anchor.cx, anchor.cy);
-        if (hud.remainSec >= 0) {
-            lastRemainSec = hud.remainSec;
-            lastRemainAtMs = nowMs;
-        } else if (lastRemainSec > 0 && lastRemainAtMs > 0) {
-            int elapsed = (int) ((nowMs - lastRemainAtMs) / 1000L);
-            if (elapsed > 0) {
-                lastRemainSec = Math.max(0, lastRemainSec - elapsed);
-                lastRemainAtMs += elapsed * 1000L;
-            }
-        }
-        if (hud.tideSec >= 0) {
-            lastTideSec = hud.tideSec;
-            lastTideAtMs = nowMs;
-        } else if (lastTideSec > 0 && lastTideAtMs > 0) {
-            int elapsed = (int) ((nowMs - lastTideAtMs) / 1000L);
-            if (elapsed > 0) {
-                lastTideSec = Math.max(0, lastTideSec - elapsed);
-                lastTideAtMs += elapsed * 1000L;
-            }
-        }
-        if (hud.coins >= 0) {
-            lastCoins = hud.coins;
-        }
-        if (hud.coinGoal > 0) {
-            lastCoinGoal = hud.coinGoal;
         }
 
         // If map not yet locked by vision, match from minimap entrance.
@@ -944,6 +906,14 @@ public final class CaptureService extends Service {
             lastNcc = tr.ncc;
             lastTrackGlobal = false;
             lowNccStreak = 0;
+            outerRescueStreak = 0;
+            if (inTransitionFromDungeon && tr.ncc >= 0.60f) {
+                dungeonStableFrames++;
+                if (dungeonStableFrames >= 2) {
+                    sawTransition = false;
+                    transitionWindowUntilMs = 0L;
+                }
+            }
             recordTrailPoint(playerX, playerY);
             lastDiagStage = (hasOdom ? "track_o:" : "tracking:") + matchedMapId;
             maybeLogDiag(nowMs);
@@ -960,6 +930,7 @@ public final class CaptureService extends Service {
             lastGoodTrackMs = nowMs;
             lastNcc = odom.ncc;
             lastTrackGlobal = false;
+            outerRescueStreak = 0;
             lowNccStreak = Math.min(lowNccStreak + 1, 10);
             recordTrailPoint(playerX, playerY);
             lastDiagStage = "odom_dr:" + matchedMapId;
@@ -968,6 +939,24 @@ public final class CaptureService extends Service {
             replanAndPublish();
             return;
         }
+
+        // Missed-loading rescue (IN_DUNGEON -> OUTER_ISLAND):
+        // ONLY when dungeon track is weak (<0.55) AND real RGB outer-island minimap matches strongly 3 frames in a row.
+        if (!inTransitionFromDungeon && (tr == null || tr.ncc < 0.55f)) {
+            VisionMatcher.OuterMatchResult outerRescue = matcher.matchOuterIslandMinimap(
+                    argb, w, h, anchor.cx, anchor.cy, -1f, -1f, false);
+            if (outerRescue != null && outerRescue.rgbNcc >= 0.74f && outerRescue.mad <= 18.0f) {
+                outerRescueStreak++;
+                if (outerRescueStreak >= 3) {
+                    enterOuterIsland(nowMs, outerRescue.mapX, outerRescue.mapY, false, true);
+                    return;
+                }
+                lastDiagStage = "outer_rescue:" + outerRescueStreak;
+                maybeLogDiag(nowMs);
+                return;
+            }
+        }
+        outerRescueStreak = 0;
 
         // Hold position without ever triggering automatic global teleportation.
         lowNccStreak++;
@@ -983,14 +972,240 @@ public final class CaptureService extends Service {
         }
     }
 
+    private void resetTransitionStreaks() {
+        outerConfirmStreak = 0;
+        outerBigMapStreak = 0;
+        outerStayConfirmStreak = 0;
+        outerInDgConfirmStreak = 0;
+        outerRescueStreak = 0;
+        dungeonConfirmStreak = 0;
+        dungeonStableFrames = 0;
+    }
+
+    private void readHudClocks(int[] argb, int w, int h, float cx, float cy, long nowMs) {
+        HudReader.Reading hud = hudReader.read(argb, w, h, cx, cy);
+        if (hud.remainSec >= 0) {
+            lastRemainSec = hud.remainSec;
+            lastRemainAtMs = nowMs;
+        } else if (lastRemainSec > 0 && lastRemainAtMs > 0) {
+            int elapsed = (int) ((nowMs - lastRemainAtMs) / 1000L);
+            if (elapsed > 0) {
+                lastRemainSec = Math.max(0, lastRemainSec - elapsed);
+                lastRemainAtMs += elapsed * 1000L;
+            }
+        }
+        if (hud.tideSec >= 0) {
+            lastTideSec = hud.tideSec;
+            lastTideAtMs = nowMs;
+        } else if (lastTideSec > 0 && lastTideAtMs > 0) {
+            int elapsed = (int) ((nowMs - lastTideAtMs) / 1000L);
+            if (elapsed > 0) {
+                lastTideSec = Math.max(0, lastTideSec - elapsed);
+                lastTideAtMs += elapsed * 1000L;
+            }
+        }
+        if (hud.coins >= 0) {
+            lastCoins = hud.coins;
+        }
+        if (hud.coinGoal > 0) {
+            lastCoinGoal = hud.coinGoal;
+        }
+    }
+
+    private void processOuterIslandFrame(int[] argb, int w, int h, long nowMs) {
+        // 1. Dungeon big map immediately enters IN_DUNGEON and locks that dungeon.
+        VisionMatcher.BigMapResult bigMatch = matcher.matchBigMap(argb, w, h);
+        if (bigMatch != null) {
+            phase = Phase.IN_DUNGEON;
+            sawTransition = false;
+            transitionWindowUntilMs = 0L;
+            resetTransitionStreaks();
+            lastDiagStage = "bigmap:" + bigMatch.mapId;
+            maybeLogDiag(nowMs);
+            applyMatchedMap(bigMatch.mapId, true, false, nowMs);
+            return;
+        }
+
+        // 2. Real outer-island big map keeps us on outer island 3005 and updates position.
+        VisionMatcher.OuterMatchResult outerBig = matcher.matchOuterIslandBigMap(argb, w, h);
+        if (outerBig != null) {
+            matchedMapId = OUTER_ISLAND_ID;
+            outerX = outerBig.mapX;
+            outerY = outerBig.mapY;
+            hasOuterPosition = true;
+            outerMissStreak = 0;
+            outerInDgConfirmStreak = 0;
+            lastNcc = outerBig.rgbNcc;
+            sawTransition = false;
+            transitionWindowUntilMs = 0L;
+            recordOuterTrailPoint(outerX, outerY);
+            lastDiagStage = "outer_big:" + outerBig.areaId;
+            maybeLogDiag(nowMs);
+            publishOuter(nowMs, outerBig.areaId);
+            return;
+        }
+
+        // 3. No minimap (bag, loot search, cutscene) -> stay on OUTER_ISLAND unchanged!
+        VisionMatcher.MinimapAnchor oa = matcher.locateMinimap(argb, w, h);
+        if (oa == null) {
+            tickClocks(nowMs);
+            if (noMinimapSinceMs == 0L) noMinimapSinceMs = nowMs;
+            lastAnchorX = -1f;
+            lastAnchorY = -1f;
+            lastDiagStage = "outer_no_mini";
+            maybeLogDiag(nowMs);
+            publishOuter(nowMs, -1);
+            return;
+        }
+        noMinimapSinceMs = 0L;
+        lastAnchorX = oa.cx;
+        lastAnchorY = oa.cy;
+        headingDeg = oa.headingDeg;
+        readHudClocks(argb, w, h, oa.cx, oa.cy, nowMs);
+
+        // 4. Match real outer-island RGB minimap (local tracking when already positioned).
+        boolean doGlobal = !hasOuterPosition || outerMissStreak >= 3 || manualRelocateRequested;
+        boolean wasManualReloc = manualRelocateRequested;
+        if (manualRelocateRequested) manualRelocateRequested = false;
+
+        VisionMatcher.OuterMatchResult outer = matcher.matchOuterIslandMinimap(
+                argb, w, h, oa.cx, oa.cy,
+                hasOuterPosition ? outerX : -1f,
+                hasOuterPosition ? outerY : -1f,
+                !doGlobal);
+        if (outer == null && !doGlobal) {
+            outerMissStreak++;
+            outer = matcher.matchOuterIslandMinimap(argb, w, h, oa.cx, oa.cy,
+                    hasOuterPosition ? outerX : -1f, hasOuterPosition ? outerY : -1f, false);
+        }
+
+        boolean inTransFromOuter = sawTransition
+                && transitionFromPhase == Phase.OUTER_ISLAND
+                && nowMs <= transitionWindowUntilMs;
+
+        if (outer != null) {
+            float alpha = (!outer.global && hasOuterPosition) ? 0.65f : 1.0f;
+            outerX = hasOuterPosition ? (outerX * (1f - alpha) + outer.mapX * alpha) : outer.mapX;
+            outerY = hasOuterPosition ? (outerY * (1f - alpha) + outer.mapY * alpha) : outer.mapY;
+            hasOuterPosition = true;
+            outerMissStreak = 0;
+            outerInDgConfirmStreak = 0;
+            lastNcc = outer.rgbNcc;
+            if (matchedMapId != OUTER_ISLAND_ID) {
+                matchedMapId = OUTER_ISLAND_ID;
+                prefs.edit().putInt("map", OUTER_ISLAND_ID).apply();
+            }
+            if (inTransFromOuter) {
+                outerStayConfirmStreak++;
+                if (outerStayConfirmStreak >= 2) {
+                    sawTransition = false;
+                    transitionWindowUntilMs = 0L;
+                }
+            }
+            if (wasManualReloc) {
+                outerTrailPoints.clear();
+                mainHandler.post(() -> Toast.makeText(
+                        CaptureService.this, "已重定位到外岛当前位置", Toast.LENGTH_SHORT).show());
+            }
+            recordOuterTrailPoint(outerX, outerY);
+            lastDiagStage = (outer.global ? "outer_g:" : "outer_t:") + outer.areaId;
+            maybeLogDiag(nowMs);
+            publishOuter(nowMs, outer.areaId);
+            return;
+        }
+
+        // 5. Outer map did not match -> check if player actually entered a dungeon (transition or missed-loading rescue).
+        outerMissStreak++;
+        outerStayConfirmStreak = 0;
+        boolean dungeonMatched = false;
+        int dgCandidateId = -1;
+        if (sessionDungeonMapId > 0 && matcher.hasMap(sessionDungeonMapId)) {
+            VisionMatcher.TrackResult gtr = matcher.trackMinimap(
+                    sessionDungeonMapId, argb, w, h, oa.cx, oa.cy, -1f, -1f, 96f, true);
+            if (gtr != null && gtr.ncc >= 0.65f) {
+                dungeonMatched = true;
+                dgCandidateId = sessionDungeonMapId;
+            }
+        }
+        if (!dungeonMatched) {
+            VisionMatcher.MinimapMatchResult ent = matcher.matchMinimapEntrance(argb, w, h, oa.cx, oa.cy);
+            if (ent != null && (inTransFromOuter || (ent.ncc >= 0.68f && ent.margin >= 0.08f))) {
+                dungeonMatched = true;
+                dgCandidateId = ent.mapId;
+            }
+        }
+        if (dungeonMatched) {
+            outerInDgConfirmStreak++;
+            if (outerInDgConfirmStreak >= 2) {
+                if (sessionDungeonMapId > 0 && dgCandidateId == sessionDungeonMapId) {
+                    enterDungeonFromOuter(nowMs);
+                } else {
+                    phase = Phase.IN_DUNGEON;
+                    sawTransition = false;
+                    transitionWindowUntilMs = 0L;
+                    resetTransitionStreaks();
+                    applyMatchedMap(dgCandidateId, false, false, nowMs);
+                }
+                return;
+            }
+            lastDiagStage = "outer_to_dg:" + outerInDgConfirmStreak;
+            maybeLogDiag(nowMs);
+            publishOuter(nowMs, -1);
+            return;
+        }
+        outerInDgConfirmStreak = 0;
+        lastDiagStage = "outer_hold";
+        maybeLogDiag(nowMs);
+        publishOuter(nowMs, -1);
+    }
+
+    private void recordOuterTrailPoint(float mx, float my) {
+        int n = outerTrailPoints.size();
+        if (n >= 2) {
+            float lx = outerTrailPoints.get(n - 2);
+            float ly = outerTrailPoints.get(n - 1);
+            if (Math.hypot(mx - lx, my - ly) < 28.0) return;
+        }
+        outerTrailPoints.add(mx);
+        outerTrailPoints.add(my);
+        while (outerTrailPoints.size() > 120) {
+            outerTrailPoints.remove(0);
+            outerTrailPoints.remove(0);
+        }
+    }
+
+    private float[] outerTrailArray() {
+        int n = outerTrailPoints.size();
+        if (n < 4) return null;
+        float[] out = new float[n];
+        for (int i = 0; i < n; i++) out[i] = outerTrailPoints.get(i);
+        return out;
+    }
+
+    private void publishOuter(long nowMs, int areaId) {
+        String hint;
+        if (hasOuterPosition) {
+            hint = sessionDungeonMapId > 0
+                    ? ("外岛定位中 · 回地宫恢复 " + sessionDungeonMapId)
+                    : "外岛定位中 · 进地宫自动切换";
+        } else {
+            hint = sessionDungeonMapId > 0
+                    ? ("外岛中 · 回地宫恢复 " + sessionDungeonMapId)
+                    : "外岛中 · 识别位置中…";
+        }
+        LiveTrackingState.publish(new LiveTrackingState.Snapshot(
+                true, OUTER_ISLAND_ID, hasOuterPosition, outerX, outerY, headingDeg, lastNcc,
+                lastRemainSec, lastTideSec, lastCoins, lastCoinGoal,
+                false, false, null, visitedRooms, hint,
+                false, false, outerTrailArray()
+        ));
+    }
+
     private void enterDungeonFromOuter(long nowMs) {
         phase = Phase.IN_DUNGEON;
         sawTransition = false;
         transitionWindowUntilMs = 0L;
-        dungeonConfirmStreak = 0;
-        dungeonStableFrames = 0;
-        outerConfirmStreak = 0;
-        outerBigMapStreak = 0;
+        resetTransitionStreaks();
         noMinimapSinceMs = 0L;
         if (sessionDungeonMapId > 0 && matcher != null && matcher.hasMap(sessionDungeonMapId)) {
             matchedMapId = sessionDungeonMapId;
@@ -1025,7 +1240,7 @@ public final class CaptureService extends Service {
         }
     }
 
-    private void enterOuterIsland(long nowMs) {
+    private void enterOuterIsland(long nowMs, float ox, float oy, boolean clearSession, boolean expandOverlay) {
         phase = Phase.OUTER_ISLAND;
         standbyMode = false;
         hasPosition = false;
@@ -1035,33 +1250,40 @@ public final class CaptureService extends Service {
         lowNccStreak = 0;
         sawTransition = false;
         transitionWindowUntilMs = 0L;
-        outerConfirmStreak = 0;
-        outerBigMapStreak = 0;
-        dungeonConfirmStreak = 0;
-        dungeonStableFrames = 0;
+        resetTransitionStreaks();
         noMinimapSinceMs = 0L;
         manualRelocateRequested = false;
-        // Intentionally preserve sessionDungeonMapId and visitedRooms for multi-trip egg carrying!
+        if (clearSession) {
+            sessionDungeonMapId = -1;
+            visitedRooms.clear();
+            lastPlan = null;
+        }
+        matchedMapId = OUTER_ISLAND_ID;
+        prefs.edit().putInt("map", OUTER_ISLAND_ID).apply();
+        if (ox >= 0f && oy >= 0f) {
+            outerX = ox;
+            outerY = oy;
+            hasOuterPosition = true;
+            outerMissStreak = 0;
+            outerTrailPoints.clear();
+            recordOuterTrailPoint(outerX, outerY);
+        } else {
+            hasOuterPosition = false;
+            outerTrailPoints.clear();
+        }
         lastDiagStage = "to_outer";
         maybeLogDiag(nowMs);
-        LiveTrackingState.publish(new LiveTrackingState.Snapshot(
-                true, sessionDungeonMapId, false, 0f, 0f, 0f, 0f,
-                lastRemainSec, lastTideSec, lastCoins, lastCoinGoal,
-                LiveTrackingState.isForceExtract(), false, lastPlan, visitedRooms,
-                sessionDungeonMapId > 0
-                        ? ("外岛中·再次进地宫自动恢复 " + sessionDungeonMapId)
-                        : "外岛中·进地宫后自动开启地图",
-                false, false, null
-        ));
+        publishOuter(nowMs, -1);
         mainHandler.post(() -> {
-            if (OverlayService.isRunning()) {
+            if (expandOverlay && OverlayService.isRunning()) {
                 try {
                     startService(new Intent(CaptureService.this, OverlayService.class)
-                            .setAction(OverlayService.COLLAPSE));
+                            .setAction(OverlayService.EXPAND_MAP));
                 } catch (RuntimeException ignored) {
                 }
             }
-            Toast.makeText(CaptureService.this, "已回到外岛，地图已自动收起", Toast.LENGTH_SHORT).show();
+            Toast.makeText(CaptureService.this,
+                    clearSession ? "已进入外岛地图" : "已回到外岛，已切换外岛地图", Toast.LENGTH_SHORT).show();
         });
     }
 
@@ -1069,19 +1291,20 @@ public final class CaptureService extends Service {
         boolean keepStandby = prefs.getBoolean("tracking.standby_on_exit", true);
         if (keepStandby) {
             phase = Phase.STANDBY_WORLD;
+            transitionFromPhase = Phase.STANDBY_WORLD;
             standbyMode = true;
             standbyEnteredAtMs = nowMs;
             sessionDungeonMapId = -1;
             sawTransition = false;
             transitionWindowUntilMs = 0L;
-            outerConfirmStreak = 0;
-            outerBigMapStreak = 0;
-            dungeonConfirmStreak = 0;
-            dungeonStableFrames = 0;
+            resetTransitionStreaks();
             noMinimapSinceMs = 0L;
             matchEndStreak = 0;
             mapLockedByVision = false;
             hasPosition = false;
+            hasOuterPosition = false;
+            outerMissStreak = 0;
+            outerTrailPoints.clear();
             matchedMapId = -1;
             lastPlan = null;
             visitedRooms.clear();
@@ -1144,6 +1367,10 @@ public final class CaptureService extends Service {
     }
 
     private void applyMatchedMap(int mapId, boolean fromBigMap, boolean fromManual, long nowMs) {
+        if (mapId == OUTER_ISLAND_ID) {
+            enterOuterIsland(nowMs, -1f, -1f, false, false);
+            return;
+        }
         if (!fromManual && mapLockedByVision && matcher != null && matcher.hasMap(matchedMapId)) {
             return;
         }
@@ -1153,10 +1380,7 @@ public final class CaptureService extends Service {
         standbyMode = false;
         sawTransition = false;
         transitionWindowUntilMs = 0L;
-        outerConfirmStreak = 0;
-        outerBigMapStreak = 0;
-        dungeonConfirmStreak = 0;
-        dungeonStableFrames = 0;
+        resetTransitionStreaks();
         noMinimapSinceMs = 0L;
         mapLockedByVision = true;
         sessionDungeonMapId = mapId;

@@ -775,9 +775,13 @@ final class MapPanel extends FrameLayout {
             pickerContainer.setVisibility(View.VISIBLE);
             setBackground(null);
         } else {
+            boolean isOuter = MapRepository.get(getContext()).selected().outerIsland;
             map.setVisibility(View.VISIBLE);
             topBarScroll.setVisibility(View.VISIBLE);
             topBar.setVisibility(View.VISIBLE);
+            routeBtn.setVisibility(isOuter ? View.GONE : View.VISIBLE);
+            wireBtn.setVisibility(isOuter ? View.GONE : View.VISIBLE);
+            extractBtn.setVisibility(isOuter ? View.GONE : View.VISIBLE);
             liveStrip.setVisibility(captureActive ? View.VISIBLE : View.GONE);
             verticalZoomCol.setVisibility(View.VISIBLE);
             opacityBar.setVisibility(View.VISIBLE);

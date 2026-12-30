@@ -132,8 +132,15 @@ final class MapRepository {
         final String image, wireImage;
         final List<Pin> pins;
         final RouteSet routes;
+        final boolean outerIsland;
+        final List<float[]> areaBounds;
 
         Dungeon(JSONObject m, JSONObject icons, RouteSet routes) throws Exception {
+            this(m, icons, routes, false);
+        }
+
+        Dungeon(JSONObject m, JSONObject icons, RouteSet routes, boolean isOuter) throws Exception {
+            outerIsland = isOuter;
             id = m.getInt("id");
             image = m.getString("image");
             wireImage = m.optString("wireImage", image);
@@ -146,17 +153,40 @@ final class MapRepository {
             for (int i = 0; i < 4; i++) {
                 viewBounds[i] = (vb != null && vb.length() == 4) ? (float) vb.getDouble(i) : bounds[i];
             }
-            JSONObject g = m.getJSONObject("portalGeometry");
-            JSONArray a = g.getJSONArray("entrance"), b = g.getJSONArray("exit");
-            entranceX = (float) a.getDouble(0);
-            entranceY = (float) a.getDouble(1);
-            exitX = (float) b.getDouble(0);
-            exitY = (float) b.getDouble(1);
-            float fx = (entranceX - bounds[0]) / Math.max(1f, bounds[2] - bounds[0]);
-            float fy = (entranceY - bounds[1]) / Math.max(1f, bounds[3] - bounds[1]);
-            int col = fx < (1f / 3f) ? 0 : (fx > (2f / 3f) ? 2 : 1);
-            int row = fy < (1f / 3f) ? 0 : (fy > (2f / 3f) ? 2 : 1);
-            entranceCell = row * 3 + col;
+            if (isOuter) {
+                entranceX = width * 0.5f;
+                entranceY = height * 0.5f;
+                exitX = entranceX;
+                exitY = entranceY;
+                entranceCell = 4;
+                ArrayList<float[]> ab = new ArrayList<>();
+                JSONArray areas = m.optJSONArray("areas");
+                if (areas != null) {
+                    for (int i = 0; i < areas.length(); i++) {
+                        JSONArray bArr = areas.getJSONObject(i).optJSONArray("bounds");
+                        if (bArr != null && bArr.length() == 4) {
+                            ab.add(new float[]{
+                                (float) bArr.getDouble(0), (float) bArr.getDouble(1),
+                                (float) bArr.getDouble(2), (float) bArr.getDouble(3)
+                            });
+                        }
+                    }
+                }
+                areaBounds = Collections.unmodifiableList(ab);
+            } else {
+                JSONObject g = m.getJSONObject("portalGeometry");
+                JSONArray a = g.getJSONArray("entrance"), b = g.getJSONArray("exit");
+                entranceX = (float) a.getDouble(0);
+                entranceY = (float) a.getDouble(1);
+                exitX = (float) b.getDouble(0);
+                exitY = (float) b.getDouble(1);
+                float fx = (entranceX - bounds[0]) / Math.max(1f, bounds[2] - bounds[0]);
+                float fy = (entranceY - bounds[1]) / Math.max(1f, bounds[3] - bounds[1]);
+                int col = fx < (1f / 3f) ? 0 : (fx > (2f / 3f) ? 2 : 1);
+                int row = fy < (1f / 3f) ? 0 : (fy > (2f / 3f) ? 2 : 1);
+                entranceCell = row * 3 + col;
+                areaBounds = Collections.emptyList();
+            }
             ArrayList<Pin> ps = new ArrayList<>();
             JSONArray p = m.getJSONArray("pins");
             for (int i = 0; i < p.length(); i++) ps.add(new Pin(p.getJSONObject(i), icons));
@@ -166,10 +196,11 @@ final class MapRepository {
         }
 
         boolean isS2() {
-            return id >= 20071;
+            return !outerIsland && id >= 20071;
         }
 
         String label() {
+            if (outerIsland) return "外岛 " + id;
             return "地宫 " + id + (isS2() ? " [S2]" : "") + " · 入口" + GRID_CELLS[entranceCell];
         }
     }
@@ -185,6 +216,8 @@ final class MapRepository {
         return flat;
     }
 
+    static final int OUTER_ISLAND_ID = 3005;
+    static final String BOAT_ICON = "icons/Img_Map_Mark_GrabEgg_Extraction.png";
     static final String ENTRANCE_ICON = "icons/Img_Map_Mark_Uderground_Front_Door.png";
     static final String EXIT_ICON = "icons/Img_Map_Mark_Uderground_Begin.png";
     static final int ENTRANCE_COLOR = 0xffffc24d;
@@ -192,6 +225,7 @@ final class MapRepository {
 
     private static MapRepository instance;
     final List<Dungeon> maps;
+    final Dungeon outerIsland;
     final Map<String, Bitmap> icons = new HashMap<>();
 
     Bitmap entranceIcon() {
@@ -250,9 +284,22 @@ final class MapRepository {
                 result.add(new Dungeon(row, assets, routeSet));
             }
             maps = Collections.unmodifiableList(result);
+            JSONObject outerObj = root.optJSONObject("outerIsland");
+            outerIsland = outerObj != null ? new Dungeon(outerObj, assets, RouteSet.EMPTY, true) : null;
             for (Dungeon map : maps) {
                 for (Pin p : map.pins) {
                     if (!icons.containsKey(p.icon)) icons.put(p.icon, decode(p.icon, 1));
+                }
+            }
+            if (outerIsland != null) {
+                for (Pin p : outerIsland.pins) {
+                    if (!icons.containsKey(p.icon)) icons.put(p.icon, decode(p.icon, 1));
+                }
+            }
+            if (!icons.containsKey(BOAT_ICON)) {
+                try {
+                    icons.put(BOAT_ICON, decode(BOAT_ICON, 1));
+                } catch (Exception ignored) {
                 }
             }
         } catch (Exception error) {
@@ -260,10 +307,16 @@ final class MapRepository {
         }
     }
 
+    Dungeon findById(int id) {
+        if (outerIsland != null && id == outerIsland.id) return outerIsland;
+        for (Dungeon m : maps) if (m.id == id) return m;
+        return null;
+    }
+
     Dungeon selected() {
         int id = prefs(context).getInt("map", 20071);
-        for (Dungeon m : maps) if (m.id == id) return m;
-        return maps.get(0);
+        Dungeon found = findById(id);
+        return found != null ? found : maps.get(0);
     }
 
     private Bitmap decode(String image, int sample) throws Exception {

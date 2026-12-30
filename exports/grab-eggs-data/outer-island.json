@@ -8,6 +8,10 @@
         -122.63,
         13.69,
         126.19
+      ],
+      "pixel": [
+        2316.2,
+        361.2
       ]
     },
     {
@@ -16,6 +20,10 @@
         -571.28,
         13.81,
         -66.89
+      ],
+      "pixel": [
+        521.6,
+        1127.5
       ]
     },
     {
@@ -24,6 +32,10 @@
         498.65,
         14.14,
         16.74
+      ],
+      "pixel": [
+        4801.2,
+        795.6
       ]
     },
     {
@@ -32,6 +44,10 @@
         -414.58,
         14.02,
         -243.88
+      ],
+      "pixel": [
+        1148.4,
+        1829.8
       ]
     },
     {
@@ -40,6 +56,10 @@
         434.4,
         13.57,
         -135.34
+      ],
+      "pixel": [
+        4544.2,
+        1399.1
       ]
     }
   ],
@@ -62,7 +82,21 @@
       "frontBoatMeters": 53.6,
       "backBoatMeters": 109.1,
       "estFrontSec": 20,
-      "estBackSec": 32
+      "estBackSec": 32,
+      "entrancePixel": [
+        716.0,
+        1037.9
+      ],
+      "exitPixel": [
+        726.6,
+        745.3
+      ],
+      "bounds": [
+        1.6,
+        225.3,
+        1246.6,
+        1647.5
+      ]
     },
     {
       "areaId": 41012,
@@ -82,7 +116,21 @@
       "frontBoatMeters": 56.3,
       "backBoatMeters": 124.8,
       "estFrontSec": 20,
-      "estBackSec": 35
+      "estBackSec": 35,
+      "entrancePixel": [
+        2310.1,
+        584.7
+      ],
+      "exitPixel": [
+        2777.5,
+        550.4
+      ],
+      "bounds": [
+        1790.1,
+        0.0,
+        3297.5,
+        1104.7
+      ]
     },
     {
       "areaId": 41013,
@@ -102,7 +150,21 @@
       "frontBoatMeters": 56.0,
       "backBoatMeters": 122.6,
       "estFrontSec": 20,
-      "estBackSec": 34
+      "estBackSec": 34,
+      "entrancePixel": [
+        4588.7,
+        725.5
+      ],
+      "exitPixel": [
+        4318.8,
+        883.8
+      ],
+      "bounds": [
+        3798.8,
+        205.5,
+        5321.2,
+        1403.8
+      ]
     },
     {
       "areaId": 41014,
@@ -122,7 +184,21 @@
       "frontBoatMeters": 63.2,
       "backBoatMeters": 173.8,
       "estFrontSec": 21,
-      "estBackSec": 44
+      "estBackSec": 44,
+      "entrancePixel": [
+        4344.2,
+        1552.6
+      ],
+      "exitPixel": [
+        3865.3,
+        1546.5
+      ],
+      "bounds": [
+        3345.3,
+        879.1,
+        5064.2,
+        2072.6
+      ]
     },
     {
       "areaId": 41015,
@@ -142,7 +218,38 @@
       "frontBoatMeters": 72.0,
       "backBoatMeters": 59.7,
       "estFrontSec": 23,
-      "estBackSec": 23
+      "estBackSec": 23,
+      "entrancePixel": [
+        1204.0,
+        1549.4
+      ],
+      "exitPixel": [
+        1386.1,
+        1852.8
+      ],
+      "bounds": [
+        628.4,
+        1029.4,
+        1906.1,
+        2304.0
+      ]
     }
-  ]
+  ],
+  "mapId": 3005,
+  "fullSize": [
+    6144,
+    4096
+  ],
+  "cropRect": [
+    256,
+    768,
+    5632,
+    3072
+  ],
+  "size": [
+    5376,
+    2304
+  ],
+  "image": "maps/outer_3005.webp",
+  "boatIcon": "icons/Img_Map_Mark_GrabEgg_Extraction.png"
 }

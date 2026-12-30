@@ -136,9 +136,91 @@ final class VisionMatcher {
         }
     }
 
-    private static final int FLOOR_BFS_THRESH = 18;
+    static final class OuterArea {
+        final int areaId;
+        final int minGx, minGy, maxGx, maxGy;
 
-    enum MinimapZone { UNKNOWN, OUTER_ISLAND, DUNGEON }
+        OuterArea(int areaId, int minGx, int minGy, int maxGx, int maxGy) {
+            this.areaId = areaId;
+            this.minGx = minGx;
+            this.minGy = minGy;
+            this.maxGx = maxGx;
+            this.maxGy = maxGy;
+        }
+    }
+
+    static final class OuterGrid {
+        final int mapId;
+        final int width;
+        final int height;
+        final int scale;
+        final byte[] rgb; // width * height * 3 unsigned R,G,B
+        final List<OuterArea> areas;
+
+        OuterGrid(int mapId, int width, int height, int scale, byte[] rgb, List<OuterArea> areas) {
+            this.mapId = mapId;
+            this.width = width;
+            this.height = height;
+            this.scale = scale;
+            this.rgb = rgb;
+            this.areas = areas;
+        }
+
+        int areaFor(float mapX, float mapY) {
+            float gx = mapX / scale;
+            float gy = mapY / scale;
+            int bestId = -1;
+            float bestDist = Float.POSITIVE_INFINITY;
+            for (OuterArea a : areas) {
+                if (gx >= a.minGx && gx <= a.maxGx && gy >= a.minGy && gy <= a.maxGy) {
+                    return a.areaId;
+                }
+                float cx = 0.5f * (a.minGx + a.maxGx);
+                float cy = 0.5f * (a.minGy + a.maxGy);
+                float d = (float) Math.hypot(gx - cx, gy - cy);
+                if (d < bestDist) {
+                    bestDist = d;
+                    bestId = a.areaId;
+                }
+            }
+            return bestId;
+        }
+    }
+
+    static final class OuterMatchResult {
+        final float mapX;
+        final float mapY;
+        final float rgbNcc;
+        final float mad;
+        final int areaId;
+        final boolean global;
+
+        OuterMatchResult(float mapX, float mapY, float rgbNcc, float mad, int areaId, boolean global) {
+            this.mapX = mapX;
+            this.mapY = mapY;
+            this.rgbNcc = rgbNcc;
+            this.mad = mad;
+            this.areaId = areaId;
+            this.global = global;
+        }
+    }
+
+    private static final int FLOOR_BFS_THRESH = 18;
+    private static final float OUTER_MINIMAP_SCALE_DIVISOR = 700.0f;
+    private static final float OUTER_BIGMAP_SCALE_DIVISOR = 518.4f;
+
+    // Left HUD "撤离条件" 24x8 whiteness template (calibrated from real Egg Heist screenshots)
+    private static final int OBJ_COLS = 24;
+    private static final int OBJ_ROWS = 8;
+    private static final float OBJ_X0_H = 0.1306f;
+    private static final float OBJ_Y0_H = 0.3451f;
+    private static final float OBJ_X1_H = 0.2750f;
+    private static final float OBJ_Y1_H = 0.3854f;
+    private static final String OBJ_HEX =
+        "000000000000011100000000011f35055e530688413428000efc6f3cda624f5b"
+        + "90e7deb0024cfb0fe6804defb1ff18000e4d4f0bcdb26efee1dffff0010f5f0e"
+        + "f8460fcc80d027000e1bf74e21e4d6f080d01800000000000000011330000010";
+    private static final float[] OBJ_NORM = buildNormHexTemplate(OBJ_HEX);
 
     // Top-left [<-door] exit icon template (calibrated from real Egg Heist screenshots)
     private static final float EXIT_DOOR_CX_H = 0.1559f;
@@ -249,11 +331,46 @@ final class VisionMatcher {
 
     private final List<MapGrid> grids;
     private final Map<Integer, MapGrid> byId = new HashMap<>();
+    private OuterGrid outerGrid;
 
     VisionMatcher(List<MapGrid> grids) {
         this.grids = grids;
         for (MapGrid g : grids) {
             byId.put(g.mapId, g);
+        }
+    }
+
+    void setOuterGrid(OuterGrid grid) {
+        this.outerGrid = grid;
+    }
+
+    boolean hasOuterGrid() {
+        return outerGrid != null;
+    }
+
+    static OuterGrid loadOuterGrid(InputStream rawStream) throws IOException {
+        try (DataInputStream in = new DataInputStream(
+                new BufferedInputStream(maybeGunzip(rawStream), 32768))) {
+            int mapId = in.readInt();
+            int width = in.readInt();
+            int height = in.readInt();
+            int scale = in.readInt();
+            if (width <= 0 || height <= 0 || scale <= 0) {
+                throw new IOException("Invalid outer grid header");
+            }
+            byte[] rgb = new byte[width * height * 3];
+            in.readFully(rgb);
+            int areaCount = in.readInt();
+            List<OuterArea> areas = new ArrayList<>(Math.max(0, areaCount));
+            for (int i = 0; i < areaCount; i++) {
+                int aid = in.readInt();
+                int minGx = in.readInt();
+                int minGy = in.readInt();
+                int maxGx = in.readInt();
+                int maxGy = in.readInt();
+                areas.add(new OuterArea(aid, minGx, minGy, maxGx, maxGy));
+            }
+            return new OuterGrid(mapId, width, height, scale, rgb, areas);
         }
     }
 
@@ -344,13 +461,55 @@ final class VisionMatcher {
         return scoreEggHeistExitDoor(argb, w, h) >= 0.62f;
     }
 
+    float scoreEggHeistObjective(int[] argb, int w, int h) {
+        if (argb == null || w <= h || h < 180) return -1f;
+        float[] sample = new float[OBJ_COLS * OBJ_ROWS];
+        float[] dxOff = {-0.020f, -0.010f, 0f, 0.010f, 0.020f};
+        float[] dyOff = {-0.012f, -0.006f, 0f, 0.006f, 0.012f};
+        float bw = (OBJ_X1_H - OBJ_X0_H) * h;
+        float bh = (OBJ_Y1_H - OBJ_Y0_H) * h;
+        float best = -1f;
+        for (float dy : dyOff) {
+            float y0 = (OBJ_Y0_H + dy) * h;
+            for (float dx : dxOff) {
+                float x0 = (OBJ_X0_H + dx) * h;
+                double sum = 0.0;
+                double sumSq = 0.0;
+                int idx = 0;
+                for (int r = 0; r < OBJ_ROWS; r++) {
+                    int sy = clamp(Math.round(y0 + ((r + 0.5f) / OBJ_ROWS) * bh), 0, h - 1);
+                    int rowOff = sy * w;
+                    for (int c = 0; c < OBJ_COLS; c++) {
+                        int sx = clamp(Math.round(x0 + ((c + 0.5f) / OBJ_COLS) * bw), 0, w - 1);
+                        int px = argb[rowOff + sx];
+                        int rr = (px >> 16) & 0xff;
+                        int gg = (px >> 8) & 0xff;
+                        int bb = px & 0xff;
+                        int mn = Math.min(rr, Math.min(gg, bb));
+                        int mx = Math.max(rr, Math.max(gg, bb));
+                        float wh = Math.max(0f, mn - 1.5f * (mx - mn));
+                        sample[idx++] = wh;
+                        sum += wh;
+                        sumSq += wh * wh;
+                    }
+                }
+                double mean = sum / sample.length;
+                double var = Math.max(0.0, sumSq / sample.length - mean * mean);
+                if (Math.sqrt(var) < 12.0) continue;
+                float ncc = nccWithNormTemplate(sample, OBJ_NORM);
+                if (ncc > best) best = ncc;
+            }
+        }
+        return best;
+    }
+
     /**
-     * Distinguishes true Egg Heist gameplay HUD (outer island or dungeon) from Open World
-     * and post-match bag/loot screens by strictly requiring BOTH the top-left [<-door] icon
-     * AND the top-right 3 gameplay HUD icons.
+     * Identifies Egg Heist gameplay HUD (outer island or dungeon) from either:
+     * - the 3 top-right gameplay HUD icons (!, bag, compass), OR
+     * - the left-side "撤离条件" objective header.
      */
     boolean detectEggHeistModeHud(int[] argb, int w, int h) {
-        return scoreEggHeistExitDoor(argb, w, h) >= 0.62f && detectEggHeistHud(argb, w, h);
+        return detectEggHeistHud(argb, w, h) || scoreEggHeistObjective(argb, w, h) >= 0.65f;
     }
 
     boolean detectGrabEggLoadingScreen(int[] argb, int w, int h) {
@@ -395,78 +554,427 @@ final class VisionMatcher {
         return Math.max(ncc1, ncc2) >= 0.72f;
     }
 
+    private static final class RgbSample {
+        final float[] vals; // length 3 * count, zero-mean
+        final float norm;
+        final float[] raw;  // length 3 * count, 0..255
+        final float[] ox;   // offset in outer grid coords
+        final float[] oy;
+        final int count;
+
+        RgbSample(float[] vals, float norm, float[] raw, float[] ox, float[] oy, int count) {
+            this.vals = vals;
+            this.norm = norm;
+            this.raw = raw;
+            this.ox = ox;
+            this.oy = oy;
+            this.count = count;
+        }
+    }
+
     /**
-     * Classifies the circular top-left minimap into OUTER_ISLAND (green vegetation / sailboat /
-     * bright beach) vs DUNGEON (grey orthogonal stonework, zero vegetation & zero sailboat).
+     * Compute joint 3-channel RGB NCC and mean absolute error (MAD) against OuterGrid.
+     * out[0] = rgbNcc, out[1] = mad.
      */
-    MinimapZone classifyMinimapZone(int[] argb, int w, int h, float cx, float cy) {
-        if (argb == null || w <= h || h < 180) return MinimapZone.UNKNOWN;
-        float rMin = 0.025f * h;
-        float rMax = 0.086f * h;
+    private static void evalOuterRgb(OuterGrid og, float gx, float gy, RgbSample s, float[] out) {
+        int n = s.count;
+        int gw = og.width;
+        int gh = og.height;
+        byte[] rgb = og.rgb;
+        double mSum = 0.0;
+        double mSq = 0.0;
+        double dot = 0.0;
+        double madSum = 0.0;
+        int k = 0;
+        for (int i = 0; i < n; i++) {
+            int mx = clamp(Math.round(gx + s.ox[i]), 0, gw - 1);
+            int my = clamp(Math.round(gy + s.oy[i]), 0, gh - 1);
+            int off = (my * gw + mx) * 3;
+            float mr = rgb[off] & 0xff;
+            float mg = rgb[off + 1] & 0xff;
+            float mb = rgb[off + 2] & 0xff;
+            mSum += mr + mg + mb;
+            mSq += mr * mr + mg * mg + mb * mb;
+            dot += s.vals[k] * mr + s.vals[k + 1] * mg + s.vals[k + 2] * mb;
+            madSum += Math.abs(mr - s.raw[k]) + Math.abs(mg - s.raw[k + 1]) + Math.abs(mb - s.raw[k + 2]);
+            k += 3;
+        }
+        int totalCh = n * 3;
+        double varM = mSq - (mSum * mSum) / totalCh;
+        out[1] = (float) (madSum / totalCh);
+        if (varM <= 1e-2) {
+            out[0] = -1f;
+        } else {
+            out[0] = (float) (dot / (s.norm * Math.sqrt(varM)));
+        }
+    }
+
+    private static RgbSample buildRgbSample(float[] raw, float[] ox, float[] oy, int count) {
+        int totalCh = count * 3;
+        double sum = 0.0;
+        for (int i = 0; i < totalCh; i++) sum += raw[i];
+        float mean = (float) (sum / totalCh);
+        float[] centered = new float[totalCh];
+        double sq = 0.0;
+        for (int i = 0; i < totalCh; i++) {
+            float c = raw[i] - mean;
+            centered[i] = c;
+            sq += c * c;
+        }
+        float norm = (float) Math.sqrt(sq);
+        if (norm < 10.0f) return null;
+        return new RgbSample(centered, norm, raw, ox, oy, count);
+    }
+
+    /**
+     * Match top-left North-Up circular minimap against real outer island (Scene.3005) RGB map.
+     * Replaces old green/boat color heuristics completely.
+     */
+    OuterMatchResult matchOuterIslandMinimap(int[] argb, int w, int h, float cx, float cy,
+                                             float lastX, float lastY, boolean localOnly) {
+        OuterGrid og = this.outerGrid;
+        if (og == null || argb == null || w <= h || h < 180) return null;
+        float scMini = h / OUTER_MINIMAP_SCALE_DIVISOR;
+        float invScale = 1.0f / (scMini * og.scale);
+        float rMin = 0.026f * h;
+        float rMax = 0.085f * h;
         float rMinSq = rMin * rMin;
         float rMaxSq = rMax * rMax;
-        int step = Math.max(2, Math.round(0.0055f * h));
+        int step = Math.max(3, Math.round(0.0135f * h));
         int maxR = (int) Math.ceil(rMax);
-
-        int total = 0, grn = 0, beach = 0, boatG = 0;
+        int cap = (2 * maxR / step + 3) * (2 * maxR / step + 3);
+        float[] raw = new float[cap * 3];
+        float[] ox = new float[cap];
+        float[] oy = new float[cap];
+        int count = 0;
         for (int dy = -maxR; dy <= maxR; dy += step) {
             int sy = Math.round(cy + dy);
             if (sy < 0 || sy >= h) continue;
             int rowOff = sy * w;
-            int dy2 = dy * dy;
             for (int dx = -maxR; dx <= maxR; dx += step) {
-                float d2 = dx * dx + dy2;
+                float d2 = dx * dx + dy * dy;
                 if (d2 < rMinSq || d2 > rMaxSq) continue;
                 int sx = Math.round(cx + dx);
                 if (sx < 0 || sx >= w) continue;
                 int px = argb[rowOff + sx];
-                int r = (px >> 16) & 0xff;
-                int g = (px >> 8) & 0xff;
-                int b = px & 0xff;
-                float lum = 0.299f * r + 0.587f * g + 0.114f * b;
-                total++;
-                // Restrict to warm foliage/olive greens (r >= b - 12) so our own neon cyan-green
-                // route/edge overlay (#3ef5b8 / #4df5b8, where b > r + 35) never triggers OUTER_ISLAND.
-                if (g > r + 6 && g > b + 8 && r >= b - 12 && lum > 40f) grn++;
-                if (lum > 185f && Math.abs(r - b) < 25) beach++;
-                if (g > r + 18 && g > b + 14 && r >= b - 12 && g >= 90) boatG++;
+                int k = count * 3;
+                raw[k] = (px >> 16) & 0xff;
+                raw[k + 1] = (px >> 8) & 0xff;
+                raw[k + 2] = px & 0xff;
+                ox[count] = dx * invScale;
+                oy[count] = dy * invScale;
+                count++;
             }
         }
-        if (total < 24) return MinimapZone.UNKNOWN;
-        float grnRatio = grn / (float) total;
-        float beachRatio = beach / (float) total;
-        float boatRatio = boatG / (float) total;
-        if (grnRatio >= 0.014f || boatRatio >= 0.004f || (beachRatio >= 0.19f && grnRatio >= 0.005f)) {
-            return MinimapZone.OUTER_ISLAND;
+        if (count < 24) return null;
+        RgbSample sample = buildRgbSample(raw, ox, oy, count);
+        if (sample == null) return null;
+
+        float[] metrics = new float[2];
+        if (localOnly && lastX >= 0f && lastY >= 0f) {
+            float baseGx = clampFloat(lastX / og.scale, 0f, og.width - 1f);
+            float baseGy = clampFloat(lastY / og.scale, 0f, og.height - 1f);
+            int radG = 36;
+            float bestPen = -9f, bestNcc = -1f, bestMad = 999f;
+            float bestGx = baseGx, bestGy = baseGy;
+            for (int dy = -radG; dy <= radG; dy += 2) {
+                float gy = clampFloat(baseGy + dy, 0f, og.height - 1f);
+                for (int dx = -radG; dx <= radG; dx += 2) {
+                    float gx = clampFloat(baseGx + dx, 0f, og.width - 1f);
+                    evalOuterRgb(og, gx, gy, sample, metrics);
+                    float dNorm = (float) Math.hypot(dx, dy) / radG;
+                    float pen = metrics[0] - metrics[1] / 120.0f - 0.04f * dNorm * dNorm;
+                    if (pen > bestPen) {
+                        bestPen = pen;
+                        bestNcc = metrics[0];
+                        bestMad = metrics[1];
+                        bestGx = gx;
+                        bestGy = gy;
+                    }
+                }
+            }
+            float rx = bestGx, ry = bestGy;
+            for (int dy = -2; dy <= 2; dy++) {
+                float gy = clampFloat(ry + dy, 0f, og.height - 1f);
+                for (int dx = -2; dx <= 2; dx++) {
+                    float gx = clampFloat(rx + dx, 0f, og.width - 1f);
+                    evalOuterRgb(og, gx, gy, sample, metrics);
+                    float dNorm = (float) Math.hypot(gx - baseGx, gy - baseGy) / radG;
+                    float pen = metrics[0] - metrics[1] / 120.0f - 0.04f * dNorm * dNorm;
+                    if (pen > bestPen) {
+                        bestPen = pen;
+                        bestNcc = metrics[0];
+                        bestMad = metrics[1];
+                        bestGx = gx;
+                        bestGy = gy;
+                    }
+                }
+            }
+            if (bestNcc >= 0.68f && bestMad <= 21.5f) {
+                float mx = bestGx * og.scale;
+                float my = bestGy * og.scale;
+                return new OuterMatchResult(mx, my, bestNcc, bestMad, og.areaFor(mx, my), false);
+            }
+            return null;
         }
-        if (grnRatio < 0.006f && boatRatio < 0.001f && beachRatio < 0.16f) {
-            return MinimapZone.DUNGEON;
+
+        // Global search restricted to the 5 playable outer islands
+        final int peakCount = 4;
+        final float minSepSq = 12f * 12f;
+        float[] topScore = {-9f, -9f, -9f, -9f};
+        float[] topGx = new float[peakCount];
+        float[] topGy = new float[peakCount];
+
+        for (OuterArea a : og.areas) {
+            for (int gy = a.minGy; gy <= a.maxGy; gy += 4) {
+                for (int gx = a.minGx; gx <= a.maxGx; gx += 4) {
+                    evalOuterRgb(og, gx, gy, sample, metrics);
+                    if (metrics[0] < 0.40f || metrics[1] > 40f) continue;
+                    float score = metrics[0] - metrics[1] / 120.0f;
+                    int nearIdx = -1;
+                    for (int k = 0; k < peakCount; k++) {
+                        if (topScore[k] > -8f) {
+                            float dx = gx - topGx[k];
+                            float dy = gy - topGy[k];
+                            if (dx * dx + dy * dy < minSepSq) {
+                                nearIdx = k;
+                                break;
+                            }
+                        }
+                    }
+                    if (nearIdx >= 0) {
+                        if (score > topScore[nearIdx]) {
+                            topScore[nearIdx] = score;
+                            topGx[nearIdx] = gx;
+                            topGy[nearIdx] = gy;
+                            while (nearIdx > 0 && topScore[nearIdx] > topScore[nearIdx - 1]) {
+                                float ts = topScore[nearIdx - 1]; topScore[nearIdx - 1] = topScore[nearIdx]; topScore[nearIdx] = ts;
+                                float tx = topGx[nearIdx - 1]; topGx[nearIdx - 1] = topGx[nearIdx]; topGx[nearIdx] = tx;
+                                float ty = topGy[nearIdx - 1]; topGy[nearIdx - 1] = topGy[nearIdx]; topGy[nearIdx] = ty;
+                                nearIdx--;
+                            }
+                        }
+                    } else if (score > topScore[peakCount - 1]) {
+                        int pos = peakCount - 1;
+                        while (pos > 0 && score > topScore[pos - 1]) {
+                            topScore[pos] = topScore[pos - 1];
+                            topGx[pos] = topGx[pos - 1];
+                            topGy[pos] = topGy[pos - 1];
+                            pos--;
+                        }
+                        topScore[pos] = score;
+                        topGx[pos] = gx;
+                        topGy[pos] = gy;
+                    }
+                }
+            }
         }
-        return MinimapZone.UNKNOWN;
+
+        float[] refGx = new float[peakCount];
+        float[] refGy = new float[peakCount];
+        float[] refNcc = new float[peakCount];
+        float[] refMad = new float[peakCount];
+        float[] refScore = {-9f, -9f, -9f, -9f};
+        int top1Idx = -1;
+        float top1Score = -9f;
+
+        for (int k = 0; k < peakCount; k++) {
+            if (topScore[k] <= -8f) continue;
+            float bestS = -9f, bestN = -1f, bestM = 999f;
+            float bGx = topGx[k], bGy = topGy[k];
+            for (int dy = -3; dy <= 3; dy++) {
+                float gy = clampFloat(topGy[k] + dy, 0f, og.height - 1f);
+                for (int dx = -3; dx <= 3; dx++) {
+                    float gx = clampFloat(topGx[k] + dx, 0f, og.width - 1f);
+                    evalOuterRgb(og, gx, gy, sample, metrics);
+                    float s = metrics[0] - metrics[1] / 120.0f;
+                    if (s > bestS) {
+                        bestS = s;
+                        bestN = metrics[0];
+                        bestM = metrics[1];
+                        bGx = gx;
+                        bGy = gy;
+                    }
+                }
+            }
+            refGx[k] = bGx;
+            refGy[k] = bGy;
+            refNcc[k] = bestN;
+            refMad[k] = bestM;
+            refScore[k] = bestS;
+            if (bestS > top1Score) {
+                top1Score = bestS;
+                top1Idx = k;
+            }
+        }
+        if (top1Idx < 0) return null;
+
+        int chosen = top1Idx;
+        if (lastX >= 0f && lastY >= 0f) {
+            float bestDist = Float.POSITIVE_INFINITY;
+            for (int k = 0; k < peakCount; k++) {
+                if (refScore[k] >= top1Score - 0.04f && refNcc[k] >= 0.68f && refMad[k] <= 21.5f) {
+                    float d = (float) Math.hypot(refGx[k] * og.scale - lastX, refGy[k] * og.scale - lastY);
+                    if (d < bestDist) {
+                        bestDist = d;
+                        chosen = k;
+                    }
+                }
+            }
+        }
+        if (refNcc[chosen] >= 0.68f && refMad[chosen] <= 21.5f) {
+            float mx = refGx[chosen] * og.scale;
+            float my = refGy[chosen] * og.scale;
+            return new OuterMatchResult(mx, my, refNcc[chosen], refMad[chosen], og.areaFor(mx, my), true);
+        }
+        return null;
     }
 
-    boolean detectOuterIslandBigMap(int[] argb, int w, int h) {
-        if (argb == null || w <= h || h < 180) return false;
+    /**
+     * Real RGB template matching for full-screen outer island (3005) big map.
+     * Replaces old blue-ocean color heuristic that falsely triggered on bag/loot screens.
+     */
+    OuterMatchResult matchOuterIslandBigMap(int[] argb, int w, int h) {
+        OuterGrid og = this.outerGrid;
+        if (og == null || argb == null || w <= h || h < 180) return null;
         float std = frameRgbStd(argb, w, h, Math.max(2, h / 120));
-        if (std < 31.0f || std > 46.5f) return false;
+        if (std < 26.0f || std > 70.0f) return null;
+        if (detectEggHeistModeHud(argb, w, h) || locateMinimap(argb, w, h) != null) return null;
 
-        int step = Math.max(4, h / 90);
-        int x0 = Math.round(w * 0.15f), x1 = Math.round(w * 0.95f);
-        int y0 = Math.round(h * 0.06f), y1 = Math.round(h * 0.95f);
-        int total = 0, ocean = 0;
-        for (int y = y0; y < y1; y += step) {
-            int rowOff = y * w;
-            for (int x = x0; x < x1; x += step) {
-                int px = argb[rowOff + x];
-                int r = (px >> 16) & 0xff;
-                int g = (px >> 8) & 0xff;
-                int b = px & 0xff;
-                total++;
-                if (b > r + 15 && b > g + 4 && b > 65) ocean++;
+        final int cols = 16;
+        final int rows = 10;
+        final int count = cols * rows;
+        float x0 = 0.30f * w;
+        float xSpan = 0.40f * w;
+        float y0 = 0.24f * h;
+        float ySpan = 0.52f * h;
+        float[] raw = new float[count * 3];
+        float[] oxBase = new float[count];
+        float[] oyBase = new float[count];
+        float cxScr = 0.5f * w;
+        float cyScr = 0.5f * h;
+        double cSum = 0.0, cSq = 0.0;
+        int idx = 0;
+        for (int r = 0; r < rows; r++) {
+            float syF = y0 + ((r + 0.5f) / rows) * ySpan;
+            int sy = clamp(Math.round(syF), 0, h - 1);
+            int rowOff = sy * w;
+            for (int c = 0; c < cols; c++) {
+                float sxF = x0 + ((c + 0.5f) / cols) * xSpan;
+                int sx = clamp(Math.round(sxF), 0, w - 1);
+                int px = argb[rowOff + sx];
+                int k = idx * 3;
+                int rr = (px >> 16) & 0xff;
+                int gg = (px >> 8) & 0xff;
+                int bb = px & 0xff;
+                raw[k] = rr;
+                raw[k + 1] = gg;
+                raw[k + 2] = bb;
+                cSum += rr + gg + bb;
+                cSq += rr * rr + gg * gg + bb * bb;
+                oxBase[idx] = sxF - cxScr;
+                oyBase[idx] = syF - cyScr;
+                idx++;
             }
         }
-        if (total == 0 || (ocean / (float) total) < 0.55f) return false;
-        return !detectEggHeistExitDoor(argb, w, h) && locateMinimap(argb, w, h) == null;
+        double cMean = cSum / (count * 3.0);
+        double centerStd = Math.sqrt(Math.max(0.0, cSq / (count * 3.0) - cMean * cMean));
+        if (centerStd < 24.0) return null;
+        if (matchBigMap(argb, w, h) != null) return null;
+        float[] ox = new float[count];
+        float[] oy = new float[count];
+        float[] metrics = new float[2];
+        float[] mults = {0.88f, 1.0f, 1.15f};
+
+        OuterMatchResult best = null;
+        float bestScore = -9f;
+
+        for (float mult : mults) {
+            float invScale = (OUTER_BIGMAP_SCALE_DIVISOR * mult) / (h * og.scale);
+            for (int i = 0; i < count; i++) {
+                ox[i] = oxBase[i] * invScale;
+                oy[i] = oyBase[i] * invScale;
+            }
+            RgbSample sample = buildRgbSample(raw, ox, oy, count);
+            if (sample == null) continue;
+
+            final int peakCount = 3;
+            final float minSepSq = 18f * 18f;
+            float[] topScore = {-9f, -9f, -9f};
+            float[] topGx = new float[peakCount];
+            float[] topGy = new float[peakCount];
+            for (OuterArea a : og.areas) {
+                for (int gy = a.minGy; gy <= a.maxGy; gy += 6) {
+                    for (int gx = a.minGx; gx <= a.maxGx; gx += 6) {
+                        evalOuterRgb(og, gx, gy, sample, metrics);
+                        if (metrics[0] < 0.40f || metrics[1] > 42f) continue;
+                        float s = metrics[0] - metrics[1] / 120.0f;
+                        int near = -1;
+                        for (int k = 0; k < peakCount; k++) {
+                            if (topScore[k] > -8f) {
+                                float dx = gx - topGx[k], dy = gy - topGy[k];
+                                if (dx * dx + dy * dy < minSepSq) {
+                                    near = k;
+                                    break;
+                                }
+                            }
+                        }
+                        if (near >= 0) {
+                            if (s > topScore[near]) {
+                                topScore[near] = s;
+                                topGx[near] = gx;
+                                topGy[near] = gy;
+                            }
+                        } else if (s > topScore[peakCount - 1]) {
+                            int pos = peakCount - 1;
+                            while (pos > 0 && s > topScore[pos - 1]) {
+                                topScore[pos] = topScore[pos - 1];
+                                topGx[pos] = topGx[pos - 1];
+                                topGy[pos] = topGy[pos - 1];
+                                pos--;
+                            }
+                            topScore[pos] = s;
+                            topGx[pos] = gx;
+                            topGy[pos] = gy;
+                        }
+                    }
+                }
+            }
+            for (int k = 0; k < peakCount; k++) {
+                if (topScore[k] <= -8f) continue;
+                float bGx = topGx[k], bGy = topGy[k], bS = -9f, bN = -1f, bM = 999f;
+                for (int dy = -4; dy <= 4; dy += 2) {
+                    float gy = clampFloat(topGy[k] + dy, 0f, og.height - 1f);
+                    for (int dx = -4; dx <= 4; dx += 2) {
+                        float gx = clampFloat(topGx[k] + dx, 0f, og.width - 1f);
+                        evalOuterRgb(og, gx, gy, sample, metrics);
+                        float s = metrics[0] - metrics[1] / 120.0f;
+                        if (s > bS) {
+                            bS = s; bN = metrics[0]; bM = metrics[1]; bGx = gx; bGy = gy;
+                        }
+                    }
+                }
+                float rGx = bGx, rGy = bGy;
+                for (int dy = -2; dy <= 2; dy++) {
+                    float gy = clampFloat(rGy + dy, 0f, og.height - 1f);
+                    for (int dx = -2; dx <= 2; dx++) {
+                        float gx = clampFloat(rGx + dx, 0f, og.width - 1f);
+                        evalOuterRgb(og, gx, gy, sample, metrics);
+                        float s = metrics[0] - metrics[1] / 120.0f;
+                        if (s > bS) {
+                            bS = s; bN = metrics[0]; bM = metrics[1]; bGx = gx; bGy = gy;
+                        }
+                    }
+                }
+                if (bN >= 0.68f && bM <= 24.0f && bS > bestScore) {
+                    bestScore = bS;
+                    float mx = bGx * og.scale;
+                    float my = bGy * og.scale;
+                    best = new OuterMatchResult(mx, my, bN, bM, og.areaFor(mx, my), true);
+                }
+            }
+        }
+        return best;
     }
 
     boolean isFloor(int mapId, float mapX, float mapY) {
@@ -1230,7 +1738,7 @@ final class VisionMatcher {
             if (s[i] >= 0.62f) hits++;
         }
         float avg = (s[0] + s[1] + s[2]) / 3f;
-        return hits >= 2 && avg >= 0.58f;
+        return (hits == 3 && avg >= 0.62f) || (hits >= 2 && avg >= 0.68f);
     }
 
     private static void sampleLuminancePatch(int[] argb, int w, int h,

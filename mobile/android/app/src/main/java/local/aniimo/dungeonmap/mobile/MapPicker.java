@@ -47,6 +47,23 @@ final class MapPicker extends LinearLayout {
         allBtn.setOnClickListener(v -> show(-1));
         cellButtons.put(-1, allBtn);
         headerRow.addView(allBtn, new LayoutParams(LayoutParams.WRAP_CONTENT, Ui.dp(c, 28)));
+
+        if (repo.outerIsland != null) {
+            Button outerBtn = Ui.button(c, "外岛");
+            outerBtn.setTextSize(10);
+            outerBtn.setMinHeight(Ui.dp(c, 28));
+            outerBtn.setMinimumHeight(Ui.dp(c, 28));
+            outerBtn.setPadding(Ui.dp(c, 6), 0, Ui.dp(c, 6), 0);
+            outerBtn.setTextColor(p.activeGreen);
+            outerBtn.setOnClickListener(v -> {
+                MapRepository.prefs(c).edit().putInt("map", MapRepository.OUTER_ISLAND_ID).apply();
+                LiveTrackingState.notifyManualMapSelected(MapRepository.OUTER_ISLAND_ID);
+                selected.run();
+            });
+            LayoutParams obp = new LayoutParams(LayoutParams.WRAP_CONTENT, Ui.dp(c, 28));
+            obp.leftMargin = Ui.dp(c, 4);
+            headerRow.addView(outerBtn, obp);
+        }
         dirPanel.addView(headerRow, new LayoutParams(-1, Ui.dp(c, 30)));
 
         int btnHeight = Ui.dp(c, landscape ? 44 : 40);

@@ -588,10 +588,10 @@ public final class VisionMatcherTest {
                 0.1559f * h, 0.0562f * h, 0.0600f * h, 0.0600f * h,
                 25, 32, 42, 248, 248, 248);
         assertTrue(matcher.detectEggHeistExitDoor(bagOnly, w, h));
-        // Bag/loot screens share the top-left return/exit style but lack the top-right 3 HUD icons!
+        // Bag/loot screens share the top-left return/exit style but lack the top-right 3 HUD icons & objective header!
         assertFalse(matcher.detectEggHeistModeHud(bagOnly, w, h));
 
-        // Full Egg Heist HUD with BOTH top-left [<-door] AND top-right 3 icons returns true
+        // Full Egg Heist HUD with top-right 3 icons returns true
         String[] hudHex = {
             "111111111111111121111113642111211111113aed5322212111128c9da73112211127e828c8621111126ee629e882211125dfe53dfa9411114cffe45efd872113bfffd48eee982129ffffe7ceeeb8514dffffdaeeeed7723aefeea5deeed993137acddcdedddaa5111234679bcdcbc411111111223457411111111111111111",
             "1111111112222111111111224752221111111225cca697221111258cfdceda6211127656bffe8782112669ca5dffbb7211387efe6dffed4212997ffb6efeea2215ec5aa6afece72227eea67beeabea2227effeeeeb9eea2226eedeeee8bed72223ad87bde8bdb4122236899bd7ab521222112367633322222211212212212222",
@@ -605,6 +605,20 @@ public final class VisionMatcherTest {
                     25, 32, 42, 248, 248, 248);
         }
         assertTrue(matcher.detectEggHeistModeHud(heist, w, h));
+
+        // Left-side "撤离条件" objective header alone also confirms Egg Heist mode
+        String objHex =
+            "000000000000011100000000011f35055e530688413428000efc6f3cda624f5b"
+            + "90e7deb0024cfb0fe6804defb1ff18000e4d4f0bcdb26efee1dffff0010f5f0e"
+            + "f8460fcc80d027000e1bf74e21e4d6f080d01800000000000000011330000010";
+        int[] objOnly = new int[w * h];
+        Arrays.fill(objOnly, 0xff2b3340);
+        paintHexTemplate(objOnly, w, h, objHex, 24, 8,
+                0.5f * (0.1306f + 0.2750f) * h, 0.5f * (0.3451f + 0.3854f) * h,
+                (0.2750f - 0.1306f) * h, (0.3854f - 0.3451f) * h,
+                30, 38, 48, 248, 248, 248);
+        assertTrue(matcher.scoreEggHeistObjective(objOnly, w, h) >= 0.80f);
+        assertTrue(matcher.detectEggHeistModeHud(objOnly, w, h));
 
         int[] openWorld = new int[w * h];
         Arrays.fill(openWorld, 0xff3b5878);
@@ -651,34 +665,83 @@ public final class VisionMatcherTest {
     }
 
     @Test
-    public void classifiesOuterIslandVsDungeonMinimapZone() {
+    public void matchesOuterIslandRgbMinimapAndRejectsGreyDungeon() {
+        int gw = 320, gh = 200, scale = 4;
+        byte[] rgb = new byte[gw * gh * 3];
+        for (int y = 0; y < gh; y++) {
+            for (int x = 0; x < gw; x++) {
+                // Distinct coastal island terrain around (160, 100)
+                float dx = (x - 160) / 50f;
+                float dy = (y - 100) / 40f;
+                float d = (float) Math.hypot(dx, dy);
+                int r, g, b;
+                if (d > 1.0f) {
+                    r = 68; g = 104; b = 138; // ocean
+                } else if (d > 0.72f) {
+                    r = 186; g = 184; b = 158; // beach
+                } else if (x > 165 && y < 102) {
+                    r = 96; g = 132; b = 82; // NE forest
+                } else if (x > 160 && y >= 102) {
+                    r = 168; g = 148; b = 112; // SE sand path
+                } else {
+                    r = 155; g = 155; b = 148; // ruins
+                }
+                int off = (y * gw + x) * 3;
+                rgb[off] = (byte) r;
+                rgb[off + 1] = (byte) g;
+                rgb[off + 2] = (byte) b;
+            }
+        }
+        VisionMatcher.OuterGrid og = new VisionMatcher.OuterGrid(
+                3005, gw, gh, scale, rgb,
+                Collections.singletonList(new VisionMatcher.OuterArea(41012, 80, 30, 240, 170)));
         VisionMatcher matcher = new VisionMatcher(Collections.emptyList());
-        int w = 1584, h = 720;
-        float cx = 196f, cy = 112f;
+        matcher.setOuterGrid(og);
 
+        int w = 1584, h = 720;
+        int[] outerFrame = new int[w * h];
+        for (int i = 0; i < outerFrame.length; i++) {
+            outerFrame[i] = ((i & 1) == 0) ? 0xff102018 : 0xffd8e0c8;
+        }
+        float cx = 196f, cy = 112f;
+        float scMini = h / 700.0f;
+        float invScale = 1.0f / (scMini * scale);
+        float trueGx = 166f, trueGy = 96f;
+        int rMax = Math.round(0.095f * h);
+        for (int dy = -rMax; dy <= rMax; dy++) {
+            for (int dx = -rMax; dx <= rMax; dx++) {
+                if (dx * dx + dy * dy > rMax * rMax) continue;
+                int gx = Math.max(0, Math.min(gw - 1, Math.round(trueGx + dx * invScale)));
+                int gy = Math.max(0, Math.min(gh - 1, Math.round(trueGy + dy * invScale)));
+                int off = (gy * gw + gx) * 3;
+                outerFrame[Math.round(cy + dy) * w + Math.round(cx + dx)] =
+                        0xff000000 | ((rgb[off] & 0xff) << 16) | ((rgb[off + 1] & 0xff) << 8) | (rgb[off + 2] & 0xff);
+            }
+        }
+        VisionMatcher.OuterMatchResult res = matcher.matchOuterIslandMinimap(
+                outerFrame, w, h, cx, cy, -1f, -1f, false);
+        assertNotNull(res);
+        assertEquals(41012, res.areaId);
+        assertEquals(trueGx * scale, res.mapX, 16f);
+        assertEquals(trueGy * scale, res.mapY, 16f);
+
+        // Local track around matched pos should also succeed
+        VisionMatcher.OuterMatchResult local = matcher.matchOuterIslandMinimap(
+                outerFrame, w, h, cx, cy, res.mapX + 12f, res.mapY - 8f, true);
+        assertNotNull(local);
+        assertFalse(local.global);
+
+        // Flat grey dungeon minimap must be rejected
         int[] dungeon = new int[w * h];
         Arrays.fill(dungeon, 0xff5a5d66);
-        assertEquals(VisionMatcher.MinimapZone.DUNGEON,
-                matcher.classifyMinimapZone(dungeon, w, h, cx, cy));
-
-        // 50%-blended neon cyan-green (#3ef5b8) route overlay across minimap must still stay DUNGEON
-        int[] dungeonNeon = dungeon.clone();
-        for (int dy = -20; dy <= 20; dy++) {
-            for (int dx = -40; dx <= 40; dx++) {
-                dungeonNeon[(112 + dy) * w + (196 + dx)] = 0xff4c9a8f;
+        assertNull(matcher.matchOuterIslandMinimap(dungeon, w, h, cx, cy, -1f, -1f, false));
+        // Bag/loot bluish screen must never trigger outer-island big-map
+        int[] lootScreen = new int[w * h];
+        for (int y = 0; y < h; y++) {
+            for (int x = 0; x < w; x++) {
+                lootScreen[y * w + x] = (x > w * 0.6f) ? 0xffc8d4e8 : 0xff8ea2cf;
             }
         }
-        assertEquals(VisionMatcher.MinimapZone.DUNGEON,
-                matcher.classifyMinimapZone(dungeonNeon, w, h, cx, cy));
-
-        int[] outer = new int[w * h];
-        Arrays.fill(outer, 0xff6e7b70);
-        for (int dy = -50; dy <= 50; dy++) {
-            for (int dx = -50; dx <= -10; dx++) {
-                outer[(112 + dy) * w + (196 + dx)] = 0xff3d8a35;
-            }
-        }
-        assertEquals(VisionMatcher.MinimapZone.OUTER_ISLAND,
-                matcher.classifyMinimapZone(outer, w, h, cx, cy));
+        assertNull(matcher.matchOuterIslandBigMap(lootScreen, w, h));
     }
 }
