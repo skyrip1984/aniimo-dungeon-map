@@ -36,7 +36,15 @@ POINT_A = (538.3712, -27.21061)
 POINT_B = (-117.5, -501.5)
 SCALE_X = (MAP_B[0] - MAP_A[0]) / (POINT_B[0] - POINT_A[0])
 SCALE_Z = (MAP_B[1] - MAP_A[1]) / (POINT_B[1] - POINT_A[1])
-ISLAND_PAD = 520.0
+ISLAND_SCALE = 0.625  # per-island crisp export scale vs 5376x2304 crop space
+# Tight disjoint per-island crop boxes in 5376x2304 (outer_3005 cropped space)
+AREA_SPECS = {
+    41011: ('西岛',   [200,  260, 1800, 1320]),
+    41012: ('北岛',   [1800,   0, 3460,  980]),
+    41013: ('东北岛', [3520,   0, 5280, 1180]),
+    41014: ('东南岛', [2860, 1060, 4860, 2060]),
+    41015: ('西南岛', [780, 1320, 1920, 2304]),
+}
 
 
 def world_to_full_pixel(wx, wz):
@@ -167,6 +175,15 @@ def extract_outer_map():
     out_path.parent.mkdir(parents=True, exist_ok=True)
     out_img.save(out_path, format='WEBP', quality=92, method=6)
     print(f'Saved {out_path} ({out_path.stat().st_size:,} B, {OUT_W}x{OUT_H}, {count} tiles stitched)')
+
+    for aid, (name, (x0, y0, x1, y1)) in AREA_SPECS.items():
+        sub = canvas[CROP_Y0 + y0:CROP_Y0 + y1, CROP_X0 + x0:CROP_X0 + x1]
+        tw = max(1, int(round((x1 - x0) * ISLAND_SCALE)))
+        th = max(1, int(round((y1 - y0) * ISLAND_SCALE)))
+        sub_img = Image.fromarray(sub).resize((tw, th), Image.Resampling.LANCZOS)
+        sub_path = DATA_DIR / 'maps' / f'outer_{aid}.webp'
+        sub_img.save(sub_path, format='WEBP', quality=92, method=6)
+        print(f'Saved {sub_path} ({sub_path.stat().st_size:,} B, {tw}x{th}, {name})')
     return out_path
 
 
@@ -230,19 +247,28 @@ def update_outer_json():
         boat_px_by_id[b['spawnerId']] = px
 
     for a in oi['areas']:
+        aid = int(a['areaId'])
+        name, (x0, y0, x1, y1) = AREA_SPECS[aid]
+        lw, lh = x1 - x0, y1 - y0
         ep = world_to_crop_pixel(a['entrance'][0], a['entrance'][2])
         xp = world_to_crop_pixel(a['exit'][0], a['exit'][2])
         bp = boat_px_by_id[a['nearestFrontBoat']]
+        lep = [round(ep[0] - x0, 1), round(ep[1] - y0, 1)]
+        lxp = [round(xp[0] - x0, 1), round(xp[1] - y0, 1)]
+        lbp = [round(bp[0] - x0, 1), round(bp[1] - y0, 1)]
+        for label, pt in (('entrance', lep), ('exit', lxp), ('boat', lbp)):
+            assert 40 <= pt[0] <= lw - 40 and 40 <= pt[1] <= lh - 40, (
+                f'area {aid} {label} {pt} too close to border of {lw}x{lh}'
+            )
+        a['name'] = name
+        a['image'] = f'maps/outer_{aid}.webp'
         a['entrancePixel'] = ep
         a['exitPixel'] = xp
-        xs = [ep[0], xp[0], bp[0]]
-        ys = [ep[1], xp[1], bp[1]]
-        a['bounds'] = [
-            round(max(0.0, min(xs) - ISLAND_PAD), 1),
-            round(max(0.0, min(ys) - ISLAND_PAD), 1),
-            round(min(float(CROP_W), max(xs) + ISLAND_PAD), 1),
-            round(min(float(CROP_H), max(ys) + ISLAND_PAD), 1),
-        ]
+        a['bounds'] = [float(x0), float(y0), float(x1), float(y1)]
+        a['localSize'] = [lw, lh]
+        a['localEntrancePixel'] = lep
+        a['localExitPixel'] = lxp
+        a['localBoatPixel'] = lbp
 
     oi['mapId'] = 3005
     oi['fullSize'] = [FULL_W, FULL_H]

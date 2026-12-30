@@ -129,11 +129,11 @@ final class MapRepository {
         final int id, width, height, entranceCell;
         final float entranceX, entranceY, exitX, exitY;
         final float[] bounds, viewBounds;
-        final String image, wireImage;
+        final String image, wireImage, displayName;
+        final float boatX, boatY;
         final List<Pin> pins;
         final RouteSet routes;
         final boolean outerIsland;
-        final List<float[]> areaBounds;
 
         Dungeon(JSONObject m, JSONObject icons, RouteSet routes) throws Exception {
             this(m, icons, routes, false);
@@ -142,6 +142,7 @@ final class MapRepository {
         Dungeon(JSONObject m, JSONObject icons, RouteSet routes, boolean isOuter) throws Exception {
             outerIsland = isOuter;
             id = m.getInt("id");
+            displayName = m.optString("name", "");
             image = m.getString("image");
             wireImage = m.optString("wireImage", image);
             width = m.getJSONArray("size").getInt(0);
@@ -153,39 +154,35 @@ final class MapRepository {
             for (int i = 0; i < 4; i++) {
                 viewBounds[i] = (vb != null && vb.length() == 4) ? (float) vb.getDouble(i) : bounds[i];
             }
-            if (isOuter) {
-                entranceX = width * 0.5f;
-                entranceY = height * 0.5f;
-                exitX = entranceX;
-                exitY = entranceY;
-                entranceCell = 4;
-                ArrayList<float[]> ab = new ArrayList<>();
-                JSONArray areas = m.optJSONArray("areas");
-                if (areas != null) {
-                    for (int i = 0; i < areas.length(); i++) {
-                        JSONArray bArr = areas.getJSONObject(i).optJSONArray("bounds");
-                        if (bArr != null && bArr.length() == 4) {
-                            ab.add(new float[]{
-                                (float) bArr.getDouble(0), (float) bArr.getDouble(1),
-                                (float) bArr.getDouble(2), (float) bArr.getDouble(3)
-                            });
-                        }
-                    }
-                }
-                areaBounds = Collections.unmodifiableList(ab);
-            } else {
-                JSONObject g = m.getJSONObject("portalGeometry");
+            JSONObject g = m.optJSONObject("portalGeometry");
+            if (g != null) {
                 JSONArray a = g.getJSONArray("entrance"), b = g.getJSONArray("exit");
                 entranceX = (float) a.getDouble(0);
                 entranceY = (float) a.getDouble(1);
                 exitX = (float) b.getDouble(0);
                 exitY = (float) b.getDouble(1);
+            } else {
+                entranceX = width * 0.5f;
+                entranceY = height * 0.5f;
+                exitX = entranceX;
+                exitY = entranceY;
+            }
+            JSONArray bp = m.optJSONArray("boatPixel");
+            if (bp != null && bp.length() >= 2) {
+                boatX = (float) bp.getDouble(0);
+                boatY = (float) bp.getDouble(1);
+            } else {
+                boatX = Float.NaN;
+                boatY = Float.NaN;
+            }
+            if (isOuter) {
+                entranceCell = 4;
+            } else {
                 float fx = (entranceX - bounds[0]) / Math.max(1f, bounds[2] - bounds[0]);
                 float fy = (entranceY - bounds[1]) / Math.max(1f, bounds[3] - bounds[1]);
                 int col = fx < (1f / 3f) ? 0 : (fx > (2f / 3f) ? 2 : 1);
                 int row = fy < (1f / 3f) ? 0 : (fy > (2f / 3f) ? 2 : 1);
                 entranceCell = row * 3 + col;
-                areaBounds = Collections.emptyList();
             }
             ArrayList<Pin> ps = new ArrayList<>();
             JSONArray p = m.getJSONArray("pins");
@@ -200,7 +197,7 @@ final class MapRepository {
         }
 
         String label() {
-            if (outerIsland) return "外岛 " + id;
+            if (outerIsland) return "外岛 · " + (displayName.isEmpty() ? String.valueOf(id) : displayName);
             return "地宫 " + id + (isS2() ? " [S2]" : "") + " · 入口" + GRID_CELLS[entranceCell];
         }
     }
@@ -217,15 +214,20 @@ final class MapRepository {
     }
 
     static final int OUTER_ISLAND_ID = 3005;
+    static final int BOAT_COLOR = 0xff4df5b8;
     static final String BOAT_ICON = "icons/Img_Map_Mark_GrabEgg_Extraction.png";
     static final String ENTRANCE_ICON = "icons/Img_Map_Mark_Uderground_Front_Door.png";
     static final String EXIT_ICON = "icons/Img_Map_Mark_Uderground_Begin.png";
     static final int ENTRANCE_COLOR = 0xffffc24d;
     static final int EXIT_COLOR = 0xff5cc8ff;
 
+    static boolean isOuterIslandId(int id) {
+        return id == OUTER_ISLAND_ID || (id >= 41011 && id <= 41015);
+    }
+
     private static MapRepository instance;
     final List<Dungeon> maps;
-    final Dungeon outerIsland;
+    final List<Dungeon> outerIslands;
     final Map<String, Bitmap> icons = new HashMap<>();
 
     Bitmap entranceIcon() {
@@ -234,6 +236,10 @@ final class MapRepository {
 
     Bitmap exitIcon() {
         return icons.get(EXIT_ICON);
+    }
+
+    Bitmap boatIcon() {
+        return icons.get(BOAT_ICON);
     }
     private final Context context;
     private final Handler main = new Handler(Looper.getMainLooper());
@@ -284,15 +290,24 @@ final class MapRepository {
                 result.add(new Dungeon(row, assets, routeSet));
             }
             maps = Collections.unmodifiableList(result);
-            JSONObject outerObj = root.optJSONObject("outerIsland");
-            outerIsland = outerObj != null ? new Dungeon(outerObj, assets, RouteSet.EMPTY, true) : null;
+            ArrayList<Dungeon> outers = new ArrayList<>();
+            JSONArray outerArr = root.optJSONArray("outerIslands");
+            if (outerArr != null) {
+                for (int i = 0; i < outerArr.length(); i++) {
+                    outers.add(new Dungeon(outerArr.getJSONObject(i), assets, RouteSet.EMPTY, true));
+                }
+            } else {
+                JSONObject outerObj = root.optJSONObject("outerIsland");
+                if (outerObj != null) outers.add(new Dungeon(outerObj, assets, RouteSet.EMPTY, true));
+            }
+            outerIslands = Collections.unmodifiableList(outers);
             for (Dungeon map : maps) {
                 for (Pin p : map.pins) {
                     if (!icons.containsKey(p.icon)) icons.put(p.icon, decode(p.icon, 1));
                 }
             }
-            if (outerIsland != null) {
-                for (Pin p : outerIsland.pins) {
+            for (Dungeon oi : outerIslands) {
+                for (Pin p : oi.pins) {
                     if (!icons.containsKey(p.icon)) icons.put(p.icon, decode(p.icon, 1));
                 }
             }
@@ -308,7 +323,8 @@ final class MapRepository {
     }
 
     Dungeon findById(int id) {
-        if (outerIsland != null && id == outerIsland.id) return outerIsland;
+        for (Dungeon oi : outerIslands) if (oi.id == id) return oi;
+        if (id == OUTER_ISLAND_ID && !outerIslands.isEmpty()) return outerIslands.get(0);
         for (Dungeon m : maps) if (m.id == id) return m;
         return null;
     }
@@ -349,16 +365,23 @@ final class MapRepository {
         Bitmap mutable = cropped.isMutable() ? cropped : cropped.copy(Bitmap.Config.ARGB_8888, true);
         if (mutable != cropped) cropped.recycle();
 
-        // Draw large, vivid exit (blue) and entrance (gold) icons directly on picker thumbnails
+        // Draw large, vivid exit (blue), entrance (gold), and boat (green on outer islands) icons on picker thumbnails
         Canvas canvas = new Canvas(mutable);
         Paint p = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
-        float iconSize = Math.max(76f, Math.min(mutable.getWidth(), mutable.getHeight()) * 0.17f);
+        float iconSize = Math.max(map.outerIsland ? 52f : 76f,
+                Math.min(mutable.getWidth(), mutable.getHeight()) * (map.outerIsland ? 0.14f : 0.17f));
         float half = iconSize * 0.5f;
         float ex = map.entranceX * sx - left;
         float ey = map.entranceY * sy - top;
         float ox = map.exitX * sx - left;
         float oy = map.exitY * sy - top;
 
+        if (map.outerIsland && !Float.isNaN(map.boatX) && !Float.isNaN(map.boatY)) {
+            float bx = map.boatX * sx - left;
+            float by = map.boatY * sy - top;
+            drawPortalMarker(canvas, p, bx, by, half, mutable.getWidth(), mutable.getHeight(),
+                boatIcon(), BOAT_COLOR, 0x554df5b8);
+        }
         drawPortalMarker(canvas, p, ox, oy, half, mutable.getWidth(), mutable.getHeight(),
             exitIcon(), EXIT_COLOR, 0x555cc8ff);
         drawPortalMarker(canvas, p, ex, ey, half, mutable.getWidth(), mutable.getHeight(),

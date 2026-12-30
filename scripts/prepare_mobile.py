@@ -1,8 +1,10 @@
 """Stage only audited, offline map assets for the independent Android app."""
 import base64
 from collections import deque
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
+import os
 import shutil
 import struct
 import sys
@@ -22,53 +24,66 @@ DEFAULT_FRONT_OUTER_SEC = 18
 DEFAULT_BACK_OUTER_SEC = 55
 
 
+def _box_morph(mask, size, is_max):
+    """Exact separable box dilation (MaxFilter) / erosion (MinFilter) using NumPy — 25x faster than Pillow."""
+    pad = size // 2
+    padded = np.pad(mask, ((0, 0), (pad, pad)), mode='edge')
+    acc = padded[:, :mask.shape[1]].copy()
+    op = np.maximum if is_max else np.minimum
+    for i in range(1, size):
+        op(acc, padded[:, i:i + mask.shape[1]], out=acc)
+    padded_v = np.pad(acc, ((pad, pad), (0, 0)), mode='edge')
+    out = padded_v[:mask.shape[0], :].copy()
+    for i in range(1, size):
+        op(out, padded_v[i:i + mask.shape[0], :], out=out)
+    return out
+
+
 def _clean_dungeon_map(source_path, target_path):
     """Strip thick dark outer padding/shadow blocks around rooms, keeping a crisp tight contour."""
     img = Image.open(source_path).convert('RGBA')
     arr = np.array(img, dtype=np.uint8)
-    r = arr[:, :, 0].astype(np.int32)
-    g = arr[:, :, 1].astype(np.int32)
-    b = arr[:, :, 2].astype(np.int32)
-    a = arr[:, :, 3].astype(np.int32)
+    r = arr[:, :, 0].astype(np.int16)
+    g = arr[:, :, 1].astype(np.int16)
+    b = arr[:, :, 2].astype(np.int16)
+    a = arr[:, :, 3].astype(np.int16)
     lum = (299 * r + 587 * g + 114 * b) // 1000
     sat = np.maximum(np.maximum(r, g), b) - np.minimum(np.minimum(r, g), b)
     room_mask = (a >= 120) & ((lum >= 82) | (sat >= 24))
-    outline_img = Image.fromarray((room_mask.astype(np.uint8) * 255))
-    outline_img = outline_img.filter(ImageFilter.MaxFilter(9)).filter(ImageFilter.GaussianBlur(0.8))
-    mask_f = np.array(outline_img, dtype=np.float32) / 255.0
+    dilated = _box_morph(room_mask, 9, True)
+    outline_img = Image.fromarray((dilated.astype(np.uint8) * 255)).filter(ImageFilter.GaussianBlur(0.8))
+    mask_f = np.array(outline_img, dtype=np.float32) * (1.0 / 255.0)
     out = arr.copy()
     new_a = np.clip(np.round(a.astype(np.float32) * mask_f), 0, 255).astype(np.uint8)
     out[:, :, 3] = new_a
     out[new_a == 0, :3] = 0
     target_path.parent.mkdir(parents=True, exist_ok=True)
-    Image.fromarray(out).save(target_path, compress_level=3)
+    Image.fromarray(out).save(target_path, compress_level=1)
 
 
 def _build_wireframe_map(source_path, target_path):
     """Build a crisp translucent wireframe contour map for low-interference gameplay overlay."""
     img = Image.open(source_path).convert('RGBA')
     arr = np.array(img, dtype=np.uint8)
-    r = arr[:, :, 0].astype(np.int32)
-    g = arr[:, :, 1].astype(np.int32)
-    b = arr[:, :, 2].astype(np.int32)
-    a = arr[:, :, 3].astype(np.int32)
+    r = arr[:, :, 0].astype(np.int16)
+    g = arr[:, :, 1].astype(np.int16)
+    b = arr[:, :, 2].astype(np.int16)
+    a = arr[:, :, 3].astype(np.int16)
     lum = (299 * r + 587 * g + 114 * b) // 1000
     sat = np.maximum(np.maximum(r, g), b) - np.minimum(np.minimum(r, g), b)
     room_mask = (a >= 120) & ((lum >= 82) | (sat >= 24))
 
-    mask_img = Image.fromarray((room_mask.astype(np.uint8) * 255))
-    outer = np.array(mask_img.filter(ImageFilter.MaxFilter(7))) > 127
-    inner = np.array(mask_img.filter(ImageFilter.MinFilter(5))) > 127
+    outer = _box_morph(room_mask, 7, True)
+    inner = _box_morph(room_mask, 5, False)
     contour = outer & (~inner)
-    contour_img = Image.fromarray((contour.astype(np.uint8) * 255))
-    halo = (np.array(contour_img.filter(ImageFilter.MaxFilter(3))) > 127) & (~contour)
+    halo = _box_morph(contour, 3, True) & (~contour)
 
     out = np.zeros_like(arr)
     out[inner] = [16, 42, 54, 24]
     out[halo] = [12, 28, 36, 175]
     out[contour] = [175, 242, 255, 225]
     target_path.parent.mkdir(parents=True, exist_ok=True)
-    Image.fromarray(out).save(target_path, compress_level=3)
+    Image.fromarray(out).save(target_path, compress_level=1)
 
 
 def _load_planner_routes():
@@ -304,7 +319,7 @@ def _dedup_display_pins(pins):
 
 
 def _encode_outer_grid(outer_meta, src_webp, target_path):
-    """Write big-endian RGB grid (1344x576, 1:4 scale vs 5376x2304) + island bounds."""
+    """Write big-endian RGB grid (1344x576, 1:4 scale vs 5376x2304) + tight island bounds & crop offsets."""
     im = Image.open(src_webp).convert('RGB').resize(
         (OUTER_GRID_W, OUTER_GRID_H), Image.Resampling.BILINEAR
     )
@@ -321,71 +336,68 @@ def _encode_outer_grid(outer_meta, src_webp, target_path):
         min_gy = max(0, min(OUTER_GRID_H - 1, int(b1 // OUTER_GRID_SCALE)))
         max_gx = max(min_gx, min(OUTER_GRID_W - 1, int(b2 // OUTER_GRID_SCALE)))
         max_gy = max(min_gy, min(OUTER_GRID_H - 1, int(b3 // OUTER_GRID_SCALE)))
-        buf.extend(struct.pack('>iiiii', int(a['areaId']), min_gx, min_gy, max_gx, max_gy))
+        crop_x0 = int(round(b0))
+        crop_y0 = int(round(b1))
+        buf.extend(struct.pack('>iiiiiii', int(a['areaId']), min_gx, min_gy, max_gx, max_gy, crop_x0, crop_y0))
     target_path.write_bytes(bytes(buf))
 
 
-def _build_outer_island_entry(outer_meta):
-    map_id = int(outer_meta['mapId'])
-    w, h = int(outer_meta['size'][0]), int(outer_meta['size'][1])
+def _build_outer_island_entries(outer_meta):
     boat_key = Path(outer_meta['boatIcon']).name
     ent_key = 'Img_Map_Mark_Uderground_Front_Door.png'
     ext_key = 'Img_Map_Mark_Uderground_Begin.png'
 
-    boat_by_id = {int(b['spawnerId']): b['pixel'] for b in outer_meta.get('boats', [])}
-    areas_out = []
-    pins_out = []
-    for b in outer_meta.get('boats', []):
-        bid = int(b['spawnerId'])
-        pins_out.append({
-            'id': f'{map_id}:boat:{bid}',
-            'category': 'boat',
-            'iconKey': boat_key,
-            'difficultyCandidates': [5, 6],
-            'pixel': b['pixel'],
-            'provenance': 'scene_reference',
-            'floor': 1,
-        })
+    entries = []
     for a in outer_meta.get('areas', []):
         aid = int(a['areaId'])
-        ep = a['entrancePixel']
-        xp = a['exitPixel']
-        bp = boat_by_id.get(int(a['nearestFrontBoat']), ep)
-        areas_out.append({
-            'areaId': aid,
-            'bounds': a['bounds'],
-            'entrancePixel': ep,
-            'exitPixel': xp,
-            'boatPixel': bp,
+        x0, y0 = int(round(a['bounds'][0])), int(round(a['bounds'][1]))
+        lw, lh = int(a['localSize'][0]), int(a['localSize'][1])
+        lep = a['localEntrancePixel']
+        lxp = a['localExitPixel']
+        lbp = a['localBoatPixel']
+        pins_out = [
+            {
+                'id': f'{aid}:boat',
+                'category': 'boat',
+                'iconKey': boat_key,
+                'difficultyCandidates': [5, 6],
+                'pixel': lbp,
+                'provenance': 'scene_reference',
+                'floor': 1,
+            },
+            {
+                'id': f'{aid}:entrance',
+                'category': 'entrance',
+                'iconKey': ent_key,
+                'difficultyCandidates': [5, 6],
+                'pixel': lep,
+                'provenance': 'scene_reference',
+                'floor': 1,
+            },
+            {
+                'id': f'{aid}:exit',
+                'category': 'exit',
+                'iconKey': ext_key,
+                'difficultyCandidates': [5, 6],
+                'pixel': lxp,
+                'provenance': 'scene_reference',
+                'floor': 1,
+            },
+        ]
+        entries.append({
+            'id': aid,
+            'name': a.get('name', ''),
+            'size': [lw, lh],
+            'bounds': [0, 0, lw, lh],
+            'viewBounds': [0, 0, lw, lh],
+            'image': a['image'],
+            'wireImage': a['image'],
+            'cropOffset': [x0, y0],
+            'portalGeometry': {'entrance': lep, 'exit': lxp},
+            'boatPixel': lbp,
+            'pins': pins_out,
         })
-        pins_out.append({
-            'id': f'{map_id}:area:{aid}:entrance',
-            'category': 'entrance',
-            'iconKey': ent_key,
-            'difficultyCandidates': [5, 6],
-            'pixel': ep,
-            'provenance': 'scene_reference',
-            'floor': 1,
-        })
-        pins_out.append({
-            'id': f'{map_id}:area:{aid}:exit',
-            'category': 'exit',
-            'iconKey': ext_key,
-            'difficultyCandidates': [5, 6],
-            'pixel': xp,
-            'provenance': 'scene_reference',
-            'floor': 1,
-        })
-    return {
-        'id': map_id,
-        'size': [w, h],
-        'bounds': [0, 0, w, h],
-        'viewBounds': [0, 0, w, h],
-        'image': outer_meta['image'],
-        'wireImage': outer_meta['image'],
-        'areas': areas_out,
-        'pins': pins_out,
-    }
+    return entries
 
 
 def prepare():
@@ -404,7 +416,7 @@ def prepare():
         shutil.copyfile(source, target)
         expected.add(relative)
     map_ids = active_map_ids(SOURCE)
-    for mid in map_ids:
+    def _process_dungeon(mid):
         assert mid in policy['sceneIds']
         original = json.loads((SOURCE / 'maps' / f'{mid}.json').read_text(encoding='utf8'))
         record = {key: original[key] for key in ('id', 'size', 'bounds')}
@@ -414,13 +426,17 @@ def prepare():
         fields = ('id', 'category', 'iconKey', 'difficultyCandidates', 'pixel', 'provenance', 'floor')
         deduped = _dedup_display_pins(display_pins(original['pins']))
         record['pins'] = [{key: pin[key] for key in fields if key in pin} for pin in deduped]
-        records.append(record)
         src_png = ROOT / f'exports/grab-eggs-dungeons/preview/UI_Img_Map_{mid}.png'
         record['viewBounds'] = _main_component_bounds(src_png, record['bounds'], record['portalGeometry']) if mid >= 20071 else list(record['bounds'])
         _clean_dungeon_map(src_png, OUTPUT / record['image'])
-        expected.add(record['image'])
         _build_wireframe_map(src_png, OUTPUT / record['wireImage'])
-        expected.add(record['wireImage'])
+        return record
+
+    with ThreadPoolExecutor(max_workers=min(8, os.cpu_count() or 4)) as pool:
+        for record in pool.map(_process_dungeon, map_ids):
+            records.append(record)
+            expected.add(record['image'])
+            expected.add(record['wireImage'])
     for asset in catalog['assets'].values():
         source = SOURCE / asset['image']
         assert hashlib.sha256(source.read_bytes()).hexdigest() == asset['sha256']
@@ -428,7 +444,8 @@ def prepare():
 
     outer_meta = json.loads((SOURCE / 'outer-island.json').read_text(encoding='utf8'))
     outer_img_src = SOURCE / outer_meta['image']
-    copy(outer_img_src, outer_meta['image'])
+    for a in outer_meta.get('areas', []):
+        copy(SOURCE / a['image'], a['image'])
     boat_icon_rel = outer_meta['boatIcon']
     boat_icon_key = Path(boat_icon_rel).name
     copy(SOURCE / boat_icon_rel, boat_icon_rel)
@@ -441,11 +458,12 @@ def prepare():
     _encode_outer_grid(outer_meta, outer_img_src, outer_grid_path)
     expected.add('outer_grid.bin')
 
+    outer_entries = _build_outer_island_entries(outer_meta)
     data = dict(
         maps=records,
         categories=dict(CATEGORIES, boat='撤离船'),
         icons=icons_payload,
-        outerIsland=_build_outer_island_entry(outer_meta),
+        outerIslands=outer_entries,
     )
     (OUTPUT / 'maps.json').write_text(json.dumps(data, ensure_ascii=False, separators=(',', ':')), encoding='utf8')
     expected.add('maps.json')
@@ -468,7 +486,7 @@ def prepare():
     shutil.copyfile(ROOT / 'mobile/icon.png', icons / 'generated_app_icon.png')
     shutil.copyfile(SOURCE / 'icons/Img_Map_Mark_GrabEgg_Lair.png', icons / 'generated_egg.png')
     print(
-        f'Android: {len(records)} maps + outer island {outer_meta["mapId"]}, '
+        f'Android: {len(records)} maps + {len(outer_entries)} outer islands {[e["id"] for e in outer_entries]}, '
         f'{sum(len(m["pins"]) for m in records)} candidates, '
         f'{len(routes_payload)} route sets, {len(expected)} asset files '
         f'(match_grids={grids_path.stat().st_size:,}B, outer_grid={outer_grid_path.stat().st_size:,}B, '

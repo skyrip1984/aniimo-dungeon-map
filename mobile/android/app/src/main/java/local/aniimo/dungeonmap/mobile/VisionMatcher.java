@@ -139,13 +139,20 @@ final class VisionMatcher {
     static final class OuterArea {
         final int areaId;
         final int minGx, minGy, maxGx, maxGy;
+        final int cropX0, cropY0;
 
         OuterArea(int areaId, int minGx, int minGy, int maxGx, int maxGy) {
+            this(areaId, minGx, minGy, maxGx, maxGy, 0, 0);
+        }
+
+        OuterArea(int areaId, int minGx, int minGy, int maxGx, int maxGy, int cropX0, int cropY0) {
             this.areaId = areaId;
             this.minGx = minGx;
             this.minGy = minGy;
             this.maxGx = maxGx;
             this.maxGy = maxGy;
+            this.cropX0 = cropX0;
+            this.cropY0 = cropY0;
         }
     }
 
@@ -166,38 +173,59 @@ final class VisionMatcher {
             this.areas = areas;
         }
 
-        int areaFor(float mapX, float mapY) {
+        OuterArea findAreaById(int areaId) {
+            for (OuterArea a : areas) {
+                if (a.areaId == areaId) return a;
+            }
+            return null;
+        }
+
+        OuterArea findArea(float mapX, float mapY) {
             float gx = mapX / scale;
             float gy = mapY / scale;
-            int bestId = -1;
+            OuterArea best = null;
             float bestDist = Float.POSITIVE_INFINITY;
             for (OuterArea a : areas) {
                 if (gx >= a.minGx && gx <= a.maxGx && gy >= a.minGy && gy <= a.maxGy) {
-                    return a.areaId;
+                    return a;
                 }
                 float cx = 0.5f * (a.minGx + a.maxGx);
                 float cy = 0.5f * (a.minGy + a.maxGy);
                 float d = (float) Math.hypot(gx - cx, gy - cy);
                 if (d < bestDist) {
                     bestDist = d;
-                    bestId = a.areaId;
+                    best = a;
                 }
             }
-            return bestId;
+            return best;
+        }
+
+        int areaFor(float mapX, float mapY) {
+            OuterArea a = findArea(mapX, mapY);
+            return a != null ? a.areaId : -1;
         }
     }
 
     static final class OuterMatchResult {
         final float mapX;
         final float mapY;
+        final float localX;
+        final float localY;
         final float rgbNcc;
         final float mad;
         final int areaId;
         final boolean global;
 
         OuterMatchResult(float mapX, float mapY, float rgbNcc, float mad, int areaId, boolean global) {
+            this(mapX, mapY, mapX, mapY, rgbNcc, mad, areaId, global);
+        }
+
+        OuterMatchResult(float mapX, float mapY, float localX, float localY,
+                         float rgbNcc, float mad, int areaId, boolean global) {
             this.mapX = mapX;
             this.mapY = mapY;
+            this.localX = localX;
+            this.localY = localY;
             this.rgbNcc = rgbNcc;
             this.mad = mad;
             this.areaId = areaId;
@@ -348,6 +376,10 @@ final class VisionMatcher {
         return outerGrid != null;
     }
 
+    OuterGrid outerGrid() {
+        return outerGrid;
+    }
+
     static OuterGrid loadOuterGrid(InputStream rawStream) throws IOException {
         try (DataInputStream in = new DataInputStream(
                 new BufferedInputStream(maybeGunzip(rawStream), 32768))) {
@@ -368,7 +400,9 @@ final class VisionMatcher {
                 int minGy = in.readInt();
                 int maxGx = in.readInt();
                 int maxGy = in.readInt();
-                areas.add(new OuterArea(aid, minGx, minGy, maxGx, maxGy));
+                int cropX0 = in.readInt();
+                int cropY0 = in.readInt();
+                areas.add(new OuterArea(aid, minGx, minGy, maxGx, maxGy, cropX0, cropY0));
             }
             return new OuterGrid(mapId, width, height, scale, rgb, areas);
         }
@@ -612,7 +646,21 @@ final class VisionMatcher {
     private static RgbSample buildRgbSample(float[] raw, float[] ox, float[] oy, int count) {
         int totalCh = count * 3;
         double sum = 0.0;
-        for (int i = 0; i < totalCh; i++) sum += raw[i];
+        double lumSum = 0.0;
+        double lumSq = 0.0;
+        for (int i = 0; i < count; i++) {
+            int k = i * 3;
+            float r = raw[k], g = raw[k + 1], b = raw[k + 2];
+            sum += r + g + b;
+            float lum = 0.299f * r + 0.587f * g + 0.114f * b;
+            lumSum += lum;
+            lumSq += lum * lum;
+        }
+        double lumMean = lumSum / count;
+        double lumVar = Math.max(0.0, lumSq / count - lumMean * lumMean);
+        // Reject uniform solid-color frames (e.g. flat UI/wall tint) whose cross-channel RGB gradient
+        // would otherwise inflate the L2 norm and correlate loosely with coastal ocean gradients.
+        if (Math.sqrt(lumVar) < 6.0) return null;
         float mean = (float) (sum / totalCh);
         float[] centered = new float[totalCh];
         double sq = 0.0;
@@ -632,8 +680,15 @@ final class VisionMatcher {
      */
     OuterMatchResult matchOuterIslandMinimap(int[] argb, int w, int h, float cx, float cy,
                                              float lastX, float lastY, boolean localOnly) {
+        return matchOuterIslandMinimap(argb, w, h, cx, cy, lastX, lastY, localOnly, false);
+    }
+
+    OuterMatchResult matchOuterIslandMinimap(int[] argb, int w, int h, float cx, float cy,
+                                             float lastX, float lastY, boolean localOnly, boolean relaxed) {
         OuterGrid og = this.outerGrid;
         if (og == null || argb == null || w <= h || h < 180) return null;
+        final float minNcc = relaxed ? 0.60f : 0.68f;
+        final float maxMad = relaxed ? 24.5f : 21.5f;
         float scMini = h / OUTER_MINIMAP_SCALE_DIVISOR;
         float invScale = 1.0f / (scMini * og.scale);
         float rMin = 0.026f * h;
@@ -710,10 +765,13 @@ final class VisionMatcher {
                     }
                 }
             }
-            if (bestNcc >= 0.68f && bestMad <= 21.5f) {
+            if (bestNcc >= minNcc && bestMad <= maxMad) {
                 float mx = bestGx * og.scale;
                 float my = bestGy * og.scale;
-                return new OuterMatchResult(mx, my, bestNcc, bestMad, og.areaFor(mx, my), false);
+                OuterArea area = og.findArea(mx, my);
+                float lx = area != null ? (mx - area.cropX0) : mx;
+                float ly = area != null ? (my - area.cropY0) : my;
+                return new OuterMatchResult(mx, my, lx, ly, bestNcc, bestMad, area != null ? area.areaId : -1, false);
             }
             return null;
         }
@@ -813,7 +871,7 @@ final class VisionMatcher {
         if (lastX >= 0f && lastY >= 0f) {
             float bestDist = Float.POSITIVE_INFINITY;
             for (int k = 0; k < peakCount; k++) {
-                if (refScore[k] >= top1Score - 0.04f && refNcc[k] >= 0.68f && refMad[k] <= 21.5f) {
+                if (refScore[k] >= top1Score - 0.04f && refNcc[k] >= minNcc && refMad[k] <= maxMad) {
                     float d = (float) Math.hypot(refGx[k] * og.scale - lastX, refGy[k] * og.scale - lastY);
                     if (d < bestDist) {
                         bestDist = d;
@@ -822,10 +880,13 @@ final class VisionMatcher {
                 }
             }
         }
-        if (refNcc[chosen] >= 0.68f && refMad[chosen] <= 21.5f) {
+        if (refNcc[chosen] >= minNcc && refMad[chosen] <= maxMad) {
             float mx = refGx[chosen] * og.scale;
             float my = refGy[chosen] * og.scale;
-            return new OuterMatchResult(mx, my, refNcc[chosen], refMad[chosen], og.areaFor(mx, my), true);
+            OuterArea area = og.findArea(mx, my);
+            float lx = area != null ? (mx - area.cropX0) : mx;
+            float ly = area != null ? (my - area.cropY0) : my;
+            return new OuterMatchResult(mx, my, lx, ly, refNcc[chosen], refMad[chosen], area != null ? area.areaId : -1, true);
         }
         return null;
     }
@@ -970,7 +1031,10 @@ final class VisionMatcher {
                     bestScore = bS;
                     float mx = bGx * og.scale;
                     float my = bGy * og.scale;
-                    best = new OuterMatchResult(mx, my, bN, bM, og.areaFor(mx, my), true);
+                    OuterArea area = og.findArea(mx, my);
+                    float lx = area != null ? (mx - area.cropX0) : mx;
+                    float ly = area != null ? (my - area.cropY0) : my;
+                    best = new OuterMatchResult(mx, my, lx, ly, bN, bM, area != null ? area.areaId : -1, true);
                 }
             }
         }
@@ -1137,7 +1201,7 @@ final class VisionMatcher {
             startGy = snapY;
         }
 
-        int maxWalkG = clamp(Math.round(maxWalkPx / GRID_TO_MAP), 10, 48);
+        int maxWalkG = clamp(Math.round(maxWalkPx / GRID_TO_MAP), 10, 200);
         int minX = Math.max(0, startGx - maxWalkG);
         int maxX = Math.min(GRID_SIZE - 1, startGx + maxWalkG);
         int minY = Math.max(0, startGy - maxWalkG);
@@ -1184,10 +1248,128 @@ final class VisionMatcher {
             }
         }
 
+        float walkDenom = Math.max(1f, maxWalkG);
+        if (maxWalkG > 48) {
+            // Wide floor-connected corridor recovery: keep top 3 spatially separated peaks
+            // with gentle walk tie-break so exiting a long featureless corridor snaps cleanly
+            // into the distinctive room ahead without ever crossing walls.
+            final int peakCount = 3;
+            final float minSepSq = 12f * 12f;
+            float[] topScore = {-9f, -9f, -9f};
+            int[] topGx = new int[peakCount];
+            int[] topGy = new int[peakCount];
+
+            for (int ly = 0; ly < bh; ly++) {
+                int gy = minY + ly;
+                if ((gy & 1) != 0) continue;
+                int rowOff = ly * bw;
+                for (int lx = 0; lx < bw; lx++) {
+                    int gx = minX + lx;
+                    if ((gx & 1) != 0) continue;
+                    short cd = dist[rowOff + lx];
+                    if (cd < 0) continue;
+                    float ncc = evalRingNcc(mg.lum512, gx, gy, ring);
+                    if (ncc <= 0f) continue;
+                    float dWalk = cd / walkDenom;
+                    float score = ncc - 0.025f * dWalk;
+
+                    int nearIdx = -1;
+                    for (int k = 0; k < peakCount; k++) {
+                        if (topScore[k] > -8f) {
+                            float dx = gx - topGx[k];
+                            float dy = gy - topGy[k];
+                            if (dx * dx + dy * dy < minSepSq) {
+                                nearIdx = k;
+                                break;
+                            }
+                        }
+                    }
+                    if (nearIdx >= 0) {
+                        if (score > topScore[nearIdx]) {
+                            topScore[nearIdx] = score;
+                            topGx[nearIdx] = gx;
+                            topGy[nearIdx] = gy;
+                            while (nearIdx > 0 && topScore[nearIdx] > topScore[nearIdx - 1]) {
+                                float ts = topScore[nearIdx - 1]; topScore[nearIdx - 1] = topScore[nearIdx]; topScore[nearIdx] = ts;
+                                int tx = topGx[nearIdx - 1]; topGx[nearIdx - 1] = topGx[nearIdx]; topGx[nearIdx] = tx;
+                                int ty = topGy[nearIdx - 1]; topGy[nearIdx - 1] = topGy[nearIdx]; topGy[nearIdx] = ty;
+                                nearIdx--;
+                            }
+                        }
+                    } else if (score > topScore[peakCount - 1]) {
+                        int pos = peakCount - 1;
+                        while (pos > 0 && score > topScore[pos - 1]) {
+                            topScore[pos] = topScore[pos - 1];
+                            topGx[pos] = topGx[pos - 1];
+                            topGy[pos] = topGy[pos - 1];
+                            pos--;
+                        }
+                        topScore[pos] = score;
+                        topGx[pos] = gx;
+                        topGy[pos] = gy;
+                    }
+                }
+            }
+
+            float[] refGx = new float[peakCount];
+            float[] refGy = new float[peakCount];
+            float[] refNcc = {-1f, -1f, -1f};
+            float[] refScore = {-9f, -9f, -9f};
+            int top1Idx = -1;
+            float top1Score = -9f;
+
+            for (int k = 0; k < peakCount; k++) {
+                if (topScore[k] <= -8f) continue;
+                float bScore = -9f, bNcc = -1f;
+                int bGx = topGx[k], bGy = topGy[k];
+                for (int oy = -2; oy <= 2; oy++) {
+                    int gy = topGy[k] + oy;
+                    if (gy < minY || gy > maxY) continue;
+                    int rowOff = (gy - minY) * bw;
+                    for (int ox = -2; ox <= 2; ox++) {
+                        int gx = topGx[k] + ox;
+                        if (gx < minX || gx > maxX) continue;
+                        short cd = dist[rowOff + (gx - minX)];
+                        if (cd < 0) continue;
+                        float ncc = evalRingNcc(mg.lum512, gx, gy, ring);
+                        float dWalk = cd / walkDenom;
+                        float s = ncc - 0.025f * dWalk;
+                        if (s > bScore) {
+                            bScore = s;
+                            bNcc = ncc;
+                            bGx = gx;
+                            bGy = gy;
+                        }
+                    }
+                }
+                refGx[k] = bGx;
+                refGy[k] = bGy;
+                refNcc[k] = bNcc;
+                refScore[k] = bScore;
+                if (bScore > top1Score) {
+                    top1Score = bScore;
+                    top1Idx = k;
+                }
+            }
+            if (top1Idx < 0 || refNcc[top1Idx] <= -1f) return null;
+
+            float top2Ncc = -1f;
+            for (int k = 0; k < peakCount; k++) {
+                if (k == top1Idx || refNcc[k] <= -1f) continue;
+                float dx = refGx[k] - refGx[top1Idx];
+                float dy = refGy[k] - refGy[top1Idx];
+                if (dx * dx + dy * dy >= 10f * 10f && refNcc[k] > top2Ncc) {
+                    top2Ncc = refNcc[k];
+                }
+            }
+            float margin = top2Ncc > -1f ? (refNcc[top1Idx] - top2Ncc) : refNcc[top1Idx];
+            return new TrackResult(refGx[top1Idx] * GRID_TO_MAP, refGy[top1Idx] * GRID_TO_MAP,
+                    refNcc[top1Idx], false, margin);
+        }
+
         float priorGx = hasPred ? (predMapX / GRID_TO_MAP) : startGx;
         float priorGy = hasPred ? (predMapY / GRID_TO_MAP) : startGy;
         float priorDenom = hasPred ? 10f : Math.max(8f, maxWalkG);
-        float walkDenom = Math.max(1f, maxWalkG);
 
         float bestPen = -9f;
         float bestRawNcc = -1f;

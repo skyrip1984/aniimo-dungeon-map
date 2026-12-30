@@ -744,4 +744,120 @@ public final class VisionMatcherTest {
         }
         assertNull(matcher.matchOuterIslandBigMap(lootScreen, w, h));
     }
+
+    @Test
+    public void connectedRecoveryBridgesLongFeaturelessCorridorWithoutCrossingWall() {
+        byte[] grid = new byte[512 * 512];
+        // Entrance room at (300, 200)
+        for (int y = 186; y <= 214; y++) {
+            for (int x = 286; x <= 314; x++) {
+                grid[y * 512 + x] = (byte) 195;
+            }
+        }
+        // Long featureless straight horizontal corridor: 80 grid cells (= 320 map px!) from x=206..286
+        for (int y = 194; y <= 206; y++) {
+            for (int x = 206; x <= 286; x++) {
+                grid[y * 512 + x] = (byte) 195;
+            }
+        }
+        // Distinctive L-shaped boss room at (190, 200) connected to the left end of the corridor
+        paintDistinctRoom(grid, 190, 200);
+        // Carve doorway connecting corridor (206..286) through paintDistinctRoom's right border (216..218)
+        for (int y = 194; y <= 202; y++) {
+            for (int x = 210; x <= 222; x++) {
+                grid[y * 512 + x] = (byte) 195;
+            }
+        }
+        // Identical disconnected decoy room sitting just above a thin solid wall (NOT connected to corridor!)
+        paintDistinctRoom(grid, 290, 128);
+
+        VisionMatcher.MapGrid mg = new VisionMatcher.MapGrid(
+                20073, grid, 300 * 4f, 200 * 4f, 190 * 4f, 200 * 4f, new float[]{400, 300, 1600, 1200});
+        VisionMatcher matcher = new VisionMatcher(Collections.singletonList(mg));
+
+        // Player exited the 320px straight corridor and is standing inside the boss room (190, 200).
+        // Anchor is still pinned at the corridor entrance (286, 200) -> 96g = 384 map px away!
+        int[] bossFrame = renderMinimapFrame(grid, 190, 200);
+        VisionMatcher.TrackResult wide = matcher.trackMinimapConnected(
+                20073, bossFrame, 1584, 720, 196f, 112f,
+                286 * 4f, 200 * 4f, 286 * 4f, 200 * 4f, false, 520f);
+        assertNotNull(wide);
+        assertTrue("Expected high NCC at boss room, got " + wide.ncc, wide.ncc >= 0.78f);
+        assertEquals(190 * 4f, wide.mapX, 12f);
+        assertEquals(200 * 4f, wide.mapY, 12f);
+
+        // Even if the minimap shows the disconnected decoy room (290, 128), BFS must NEVER jump across the wall!
+        int[] decoyFrame = renderMinimapFrame(grid, 290, 128);
+        VisionMatcher.TrackResult blocked = matcher.trackMinimapConnected(
+                20073, decoyFrame, 1584, 720, 196f, 112f,
+                286 * 4f, 200 * 4f, 290 * 4f, 128 * 4f, false, 520f);
+        assertNotNull(blocked);
+        assertTrue("Must NOT jump across wall to decoy room (y=128*4=512), got y=" + blocked.mapY,
+                blocked.mapY > 165 * 4f);
+    }
+
+    @Test
+    public void outerIslandAreaCropAndRelaxedThresholds() {
+        int gw = 320, gh = 200, scale = 4;
+        byte[] rgb = new byte[gw * gh * 3];
+        for (int y = 0; y < gh; y++) {
+            for (int x = 0; x < gw; x++) {
+                float d = (float) Math.hypot((x - 160) / 50f, (y - 100) / 40f);
+                int r, g, b;
+                if (d > 1.0f) { r = 68; g = 104; b = 138; }
+                else if (d > 0.72f) { r = 186; g = 184; b = 158; }
+                else if (x > 165 && y < 102) { r = 96; g = 132; b = 82; }
+                else if (x > 160 && y >= 102) { r = 168; g = 148; b = 112; }
+                else { r = 155; g = 155; b = 148; }
+                int off = (y * gw + x) * 3;
+                rgb[off] = (byte) r; rgb[off + 1] = (byte) g; rgb[off + 2] = (byte) b;
+            }
+        }
+        // cropX0 = 320, cropY0 = 120 in global pixel coords
+        VisionMatcher.OuterGrid og = new VisionMatcher.OuterGrid(
+                3005, gw, gh, scale, rgb,
+                Collections.singletonList(new VisionMatcher.OuterArea(41013, 80, 30, 240, 170, 320, 120)));
+        VisionMatcher matcher = new VisionMatcher(Collections.emptyList());
+        matcher.setOuterGrid(og);
+
+        int w = 1584, h = 720;
+        int[] outerFrame = new int[w * h];
+        for (int i = 0; i < outerFrame.length; i++) {
+            outerFrame[i] = ((i & 1) == 0) ? 0xff102018 : 0xffd8e0c8;
+        }
+        float cx = 196f, cy = 112f;
+        float invScale = 1.0f / ((h / 700.0f) * scale);
+        float trueGx = 166f, trueGy = 96f;
+        int rMax = Math.round(0.095f * h);
+        for (int dy = -rMax; dy <= rMax; dy++) {
+            for (int dx = -rMax; dx <= rMax; dx++) {
+                if (dx * dx + dy * dy > rMax * rMax) continue;
+                int gx = Math.max(0, Math.min(gw - 1, Math.round(trueGx + dx * invScale)));
+                int gy = Math.max(0, Math.min(gh - 1, Math.round(trueGy + dy * invScale)));
+                int off = (gy * gw + gx) * 3;
+                // Shift brightness by +23 (just above normal maxMad=21.5, inside relaxed maxMad=24.5)
+                int rr = Math.min(255, (rgb[off] & 0xff) + 23);
+                int gg = Math.min(255, (rgb[off + 1] & 0xff) + 23);
+                int bb = Math.min(255, (rgb[off + 2] & 0xff) + 23);
+                outerFrame[Math.round(cy + dy) * w + Math.round(cx + dx)] =
+                        0xff000000 | (rr << 16) | (gg << 8) | bb;
+            }
+        }
+        // Print actual matched metrics if normal unexpectedly matches, and test relaxed mode + crop offset.
+        VisionMatcher.OuterMatchResult strict = matcher.matchOuterIslandMinimap(
+                outerFrame, w, h, cx, cy, -1f, -1f, false, false);
+        assertNull("Expected strict mode to reject +23 brightness shift, got mad="
+                + (strict != null ? strict.mad : -1f) + " ncc=" + (strict != null ? strict.rgbNcc : -1f), strict);
+        VisionMatcher.OuterMatchResult relaxed = matcher.matchOuterIslandMinimap(
+                outerFrame, w, h, cx, cy, -1f, -1f, false, true);
+        assertNotNull(relaxed);
+        assertEquals(41013, relaxed.areaId);
+        assertEquals(relaxed.mapX - 320f, relaxed.localX, 0.1f);
+        assertEquals(relaxed.mapY - 120f, relaxed.localY, 0.1f);
+
+        // Grey dungeon minimap must still be rejected even in relaxed mode
+        int[] dungeon = new int[w * h];
+        Arrays.fill(dungeon, 0xff5a5d66);
+        assertNull(matcher.matchOuterIslandMinimap(dungeon, w, h, cx, cy, -1f, -1f, false, true));
+    }
 }

@@ -66,7 +66,7 @@
   "areas": [
     {
       "areaId": 41011,
-      "name": "",
+      "name": "西岛",
       "entrance": [
         -522.69,
         14.83,
@@ -92,15 +92,32 @@
         745.3
       ],
       "bounds": [
-        1.6,
-        225.3,
-        1246.6,
-        1647.5
+        200.0,
+        260.0,
+        1800.0,
+        1320.0
+      ],
+      "image": "maps/outer_41011.webp",
+      "localSize": [
+        1600,
+        1060
+      ],
+      "localEntrancePixel": [
+        516.0,
+        777.9
+      ],
+      "localExitPixel": [
+        526.6,
+        485.3
+      ],
+      "localBoatPixel": [
+        321.6,
+        867.5
       ]
     },
     {
       "areaId": 41012,
-      "name": "",
+      "name": "北岛",
       "entrance": [
         -124.16,
         14.74,
@@ -126,15 +143,32 @@
         550.4
       ],
       "bounds": [
-        1790.1,
+        1800.0,
         0.0,
-        3297.5,
-        1104.7
+        3460.0,
+        980.0
+      ],
+      "image": "maps/outer_41012.webp",
+      "localSize": [
+        1660,
+        980
+      ],
+      "localEntrancePixel": [
+        510.1,
+        584.7
+      ],
+      "localExitPixel": [
+        977.5,
+        550.4
+      ],
+      "localBoatPixel": [
+        516.2,
+        361.2
       ]
     },
     {
       "areaId": 41013,
-      "name": "",
+      "name": "东北岛",
       "entrance": [
         445.53,
         14.89,
@@ -160,15 +194,32 @@
         883.8
       ],
       "bounds": [
-        3798.8,
-        205.5,
-        5321.2,
-        1403.8
+        3520.0,
+        0.0,
+        5280.0,
+        1180.0
+      ],
+      "image": "maps/outer_41013.webp",
+      "localSize": [
+        1760,
+        1180
+      ],
+      "localEntrancePixel": [
+        1068.7,
+        725.5
+      ],
+      "localExitPixel": [
+        798.8,
+        883.8
+      ],
+      "localBoatPixel": [
+        1281.2,
+        795.6
       ]
     },
     {
       "areaId": 41014,
-      "name": "",
+      "name": "东南岛",
       "entrance": [
         384.39,
         14.88,
@@ -194,15 +245,32 @@
         1546.5
       ],
       "bounds": [
-        3345.3,
-        879.1,
-        5064.2,
-        2072.6
+        2860.0,
+        1060.0,
+        4860.0,
+        2060.0
+      ],
+      "image": "maps/outer_41014.webp",
+      "localSize": [
+        2000,
+        1000
+      ],
+      "localEntrancePixel": [
+        1484.2,
+        492.6
+      ],
+      "localExitPixel": [
+        1005.3,
+        486.5
+      ],
+      "localBoatPixel": [
+        1684.2,
+        339.1
       ]
     },
     {
       "areaId": 41015,
-      "name": "",
+      "name": "西南岛",
       "entrance": [
         -400.68,
         18.77,
@@ -228,10 +296,27 @@
         1852.8
       ],
       "bounds": [
-        628.4,
-        1029.4,
-        1906.1,
+        780.0,
+        1320.0,
+        1920.0,
         2304.0
+      ],
+      "image": "maps/outer_41015.webp",
+      "localSize": [
+        1140,
+        984
+      ],
+      "localEntrancePixel": [
+        424.0,
+        229.4
+      ],
+      "localExitPixel": [
+        606.1,
+        532.8
+      ],
+      "localBoatPixel": [
+        368.4,
+        509.8
       ]
     }
   ],

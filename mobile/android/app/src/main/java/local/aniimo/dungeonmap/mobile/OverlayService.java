@@ -1252,13 +1252,6 @@ public final class OverlayService extends Service {
         pv.reload();
         final LiveTrackingState.Snapshot snap = LiveTrackingState.get();
         pv.onTrackingUpdated(snap);
-        pv.post(() -> {
-            if (peekView == pv && snap.hasPosition && snap.matchedMapId == pv.currentMapId()) {
-                if (pv.isOuterIsland()) {
-                    pv.focusOuterIslandOnPlayer();
-                }
-            }
-        });
         OverlayGeometry.Box box = readPanelBox();
         WindowManager.LayoutParams pp = new WindowManager.LayoutParams(
             box.width, box.height,
