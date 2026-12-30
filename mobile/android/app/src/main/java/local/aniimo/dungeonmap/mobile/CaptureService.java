@@ -51,7 +51,8 @@ public final class CaptureService extends Service {
     private static final int CAPTURE_NOTICE = 42;
     private static final long MIN_INTERVAL_MS = 650L;
     private static final long STANDBY_INTERVAL_MS = 2500L;
-    private static final long STANDBY_WAKE_COOLDOWN_MS = 4000L;
+    private static final long STANDBY_WAKE_COOLDOWN_MS = 6000L;
+    private static final long TRANSITION_WINDOW_MS = 10000L;
     private static final float ROOM_VISIT_RADIUS_PX = 85f;
     private static final float SMOOTH_ALPHA = 0.55f;
     private static final int MATCH_END_CONFIRM_FRAMES = 2;
@@ -78,8 +79,11 @@ public final class CaptureService extends Service {
     private long standbyEnteredAtMs = 0L;
     private int sessionDungeonMapId = -1;
     private boolean sawTransition = false;
+    private long transitionWindowUntilMs = 0L;
     private int outerConfirmStreak = 0;
+    private int outerBigMapStreak = 0;
     private int dungeonConfirmStreak = 0;
+    private int dungeonStableFrames = 0;
     private long noMinimapSinceMs = 0L;
 
     // Tracking session state (vision thread only)
@@ -268,8 +272,11 @@ public final class CaptureService extends Service {
             lastProcessedMs = 0L;
             sessionDungeonMapId = -1;
             sawTransition = false;
+            transitionWindowUntilMs = 0L;
             outerConfirmStreak = 0;
+            outerBigMapStreak = 0;
             dungeonConfirmStreak = 0;
+            dungeonStableFrames = 0;
             noMinimapSinceMs = 0L;
             LiveTrackingState.setForceReplanCallback(() -> {
                 Handler h = visionHandler;
@@ -449,8 +456,11 @@ public final class CaptureService extends Service {
                     phase = Phase.OUTER_ISLAND;
                     standbyMode = false;
                     sawTransition = true;
+                    transitionWindowUntilMs = now + TRANSITION_WINDOW_MS;
                     outerConfirmStreak = 0;
+                    outerBigMapStreak = 0;
                     dungeonConfirmStreak = 0;
+                    dungeonStableFrames = 0;
                     noMinimapSinceMs = now;
                     lastDiagStage = "wake_loading";
                     maybeLogDiag(now);
@@ -463,20 +473,26 @@ public final class CaptureService extends Service {
                     phase = Phase.IN_DUNGEON;
                     standbyMode = false;
                     sawTransition = false;
+                    transitionWindowUntilMs = 0L;
                     outerConfirmStreak = 0;
+                    outerBigMapStreak = 0;
                     dungeonConfirmStreak = 0;
+                    dungeonStableFrames = 0;
                     processFrame(useBuf, activeW, activeH, now);
                     return;
                 }
                 if (matcher.detectEggHeistModeHud(useBuf, activeW, activeH)) {
                     VisionMatcher.MinimapAnchor a = matcher.locateMinimap(useBuf, activeW, activeH);
-                    VisionMatcher.MinimapZone z = (a != null)
-                            ? matcher.classifyMinimapZone(useBuf, activeW, activeH, a.cx, a.cy)
-                            : VisionMatcher.MinimapZone.UNKNOWN;
+                    // Require the circular gameplay minimap so post-match bag/loot screens never wake standby.
+                    if (a == null) return;
+                    VisionMatcher.MinimapZone z = matcher.classifyMinimapZone(useBuf, activeW, activeH, a.cx, a.cy);
                     standbyMode = false;
                     sawTransition = false;
+                    transitionWindowUntilMs = 0L;
                     outerConfirmStreak = 0;
+                    outerBigMapStreak = 0;
                     dungeonConfirmStreak = 0;
+                    dungeonStableFrames = 0;
                     if (z == VisionMatcher.MinimapZone.DUNGEON) {
                         phase = Phase.IN_DUNGEON;
                         processFrame(useBuf, activeW, activeH, now);
@@ -563,8 +579,11 @@ public final class CaptureService extends Service {
         // Step A0b: GrabEgg loading screen signals outer<->dungeon scene transition.
         if (matcher.detectGrabEggLoadingScreen(argb, w, h)) {
             sawTransition = true;
+            transitionWindowUntilMs = nowMs + TRANSITION_WINDOW_MS;
             outerConfirmStreak = 0;
+            outerBigMapStreak = 0;
             dungeonConfirmStreak = 0;
+            dungeonStableFrames = 0;
             prevMiniPatch = null;
             noMinimapSinceMs = nowMs;
             lastDiagStage = "loading_grabegg";
@@ -579,8 +598,11 @@ public final class CaptureService extends Service {
             if (bigMatch != null) {
                 phase = Phase.IN_DUNGEON;
                 sawTransition = false;
+                transitionWindowUntilMs = 0L;
                 dungeonConfirmStreak = 0;
+                dungeonStableFrames = 0;
                 outerConfirmStreak = 0;
+                outerBigMapStreak = 0;
                 lastDiagStage = "bigmap:" + bigMatch.mapId;
                 maybeLogDiag(nowMs);
                 applyMatchedMap(bigMatch.mapId, true, false, nowMs);
@@ -592,6 +614,7 @@ public final class CaptureService extends Service {
                 if (noMinimapSinceMs == 0L) noMinimapSinceMs = nowMs;
                 if (VisionMatcher.frameRgbStd(argb, w, h, Math.max(2, h / 120)) < 22f) {
                     sawTransition = true;
+                    transitionWindowUntilMs = nowMs + TRANSITION_WINDOW_MS;
                 }
                 lastDiagStage = "outer_no_mini";
                 maybeLogDiag(nowMs);
@@ -605,8 +628,11 @@ public final class CaptureService extends Service {
             if (oz == VisionMatcher.MinimapZone.DUNGEON) {
                 dungeonConfirmStreak++;
                 outerConfirmStreak = 0;
-                int needed = sawTransition ? 1 : 2;
-                if (dungeonConfirmStreak >= needed) {
+                boolean inTrans = sawTransition || nowMs <= transitionWindowUntilMs;
+                boolean confirmed = inTrans
+                        ? (dungeonConfirmStreak >= 2)
+                        : (dungeonConfirmStreak >= 3 && matcher.detectEggHeistModeHud(argb, w, h));
+                if (confirmed) {
                     enterDungeonFromOuter(nowMs);
                     // Fall through immediately to IN_DUNGEON logic on this frame!
                 } else {
@@ -617,7 +643,6 @@ public final class CaptureService extends Service {
                 }
             } else {
                 dungeonConfirmStreak = 0;
-                sawTransition = false;
                 lastDiagStage = "outer_island";
                 maybeLogDiag(nowMs);
                 publishCurrent(false, sessionDungeonMapId > 0
@@ -627,11 +652,18 @@ public final class CaptureService extends Service {
             }
         }
 
-        // Branch 2: IN_DUNGEON — detect returning to outer island big map immediately.
+        // Branch 2: IN_DUNGEON — require 2 consecutive outer-island big map frames to exit.
         if (matcher.detectOuterIslandBigMap(argb, w, h)) {
-            enterOuterIsland(nowMs);
+            outerBigMapStreak++;
+            if (outerBigMapStreak >= 2) {
+                enterOuterIsland(nowMs);
+                return;
+            }
+            lastDiagStage = "outer_big:" + outerBigMapStreak;
+            maybeLogDiag(nowMs);
             return;
         }
+        outerBigMapStreak = 0;
 
         // Compute exclusion rectangle for our own expanded overlay in capture coords.
         Rect overlayRect = LiveTrackingState.getExpandedOverlayRect();
@@ -682,9 +714,11 @@ public final class CaptureService extends Service {
         if (anchor == null) {
             tickClocks(nowMs);
             if (noMinimapSinceMs == 0L) noMinimapSinceMs = nowMs;
-            if (nowMs - noMinimapSinceMs >= 1000L
+            if (nowMs - noMinimapSinceMs >= 700L
                     && VisionMatcher.frameRgbStd(argb, w, h, Math.max(2, h / 120)) < 22f) {
                 sawTransition = true;
+                transitionWindowUntilMs = nowMs + TRANSITION_WINDOW_MS;
+                dungeonStableFrames = 0;
             }
             lastAnchorX = -1f;
             lastAnchorY = -1f;
@@ -707,17 +741,26 @@ public final class CaptureService extends Service {
         lastAnchorY = anchor.cy;
         headingDeg = anchor.headingDeg;
 
-        // Detect returning from dungeon back to outer island (preserves sessionDungeonMapId!).
+        // Only allow IN_DUNGEON -> OUTER_ISLAND via minimap immediately after a real scene
+        // transition (loading screen or >=700ms dark cut). Prevents green VFX/overlays from ping-ponging!
         VisionMatcher.MinimapZone curZone = matcher.classifyMinimapZone(argb, w, h, anchor.cx, anchor.cy);
-        if (curZone == VisionMatcher.MinimapZone.OUTER_ISLAND) {
+        boolean inTransitionWindow = sawTransition || nowMs <= transitionWindowUntilMs;
+        if (inTransitionWindow && curZone == VisionMatcher.MinimapZone.OUTER_ISLAND) {
             outerConfirmStreak++;
-            if (outerConfirmStreak >= (sawTransition ? 1 : 2)) {
+            dungeonStableFrames = 0;
+            if (outerConfirmStreak >= 2) {
                 enterOuterIsland(nowMs);
                 return;
             }
+        } else if (curZone == VisionMatcher.MinimapZone.DUNGEON) {
+            outerConfirmStreak = 0;
+            dungeonStableFrames++;
+            if (dungeonStableFrames >= 2) {
+                sawTransition = false;
+                transitionWindowUntilMs = 0L;
+            }
         } else {
             outerConfirmStreak = 0;
-            sawTransition = false;
         }
 
         // Read HUD timer / tide / shell coins (fallback smoothly to monotonic countdown).
@@ -943,8 +986,11 @@ public final class CaptureService extends Service {
     private void enterDungeonFromOuter(long nowMs) {
         phase = Phase.IN_DUNGEON;
         sawTransition = false;
+        transitionWindowUntilMs = 0L;
         dungeonConfirmStreak = 0;
+        dungeonStableFrames = 0;
         outerConfirmStreak = 0;
+        outerBigMapStreak = 0;
         noMinimapSinceMs = 0L;
         if (sessionDungeonMapId > 0 && matcher != null && matcher.hasMap(sessionDungeonMapId)) {
             matchedMapId = sessionDungeonMapId;
@@ -988,8 +1034,11 @@ public final class CaptureService extends Service {
         trailPoints.clear();
         lowNccStreak = 0;
         sawTransition = false;
+        transitionWindowUntilMs = 0L;
         outerConfirmStreak = 0;
+        outerBigMapStreak = 0;
         dungeonConfirmStreak = 0;
+        dungeonStableFrames = 0;
         noMinimapSinceMs = 0L;
         manualRelocateRequested = false;
         // Intentionally preserve sessionDungeonMapId and visitedRooms for multi-trip egg carrying!
@@ -1024,8 +1073,11 @@ public final class CaptureService extends Service {
             standbyEnteredAtMs = nowMs;
             sessionDungeonMapId = -1;
             sawTransition = false;
+            transitionWindowUntilMs = 0L;
             outerConfirmStreak = 0;
+            outerBigMapStreak = 0;
             dungeonConfirmStreak = 0;
+            dungeonStableFrames = 0;
             noMinimapSinceMs = 0L;
             matchEndStreak = 0;
             mapLockedByVision = false;
@@ -1100,8 +1152,11 @@ public final class CaptureService extends Service {
         phase = Phase.IN_DUNGEON;
         standbyMode = false;
         sawTransition = false;
+        transitionWindowUntilMs = 0L;
         outerConfirmStreak = 0;
+        outerBigMapStreak = 0;
         dungeonConfirmStreak = 0;
+        dungeonStableFrames = 0;
         noMinimapSinceMs = 0L;
         mapLockedByVision = true;
         sessionDungeonMapId = mapId;

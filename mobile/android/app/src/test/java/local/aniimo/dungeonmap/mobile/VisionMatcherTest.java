@@ -582,12 +582,28 @@ public final class VisionMatcherTest {
             + "2efbbbbba5111ef112ff111111112fe11137111111118f6111113f911119ff11"
             + "11112ffeccffe2111112116fffe7111111111111111111131111111111111114";
         int w = 1584, h = 720;
-        int[] heist = new int[w * h];
-        Arrays.fill(heist, 0xff1e2430);
-        paintHexTemplate(heist, w, h, doorHex, 16, 16,
+        int[] bagOnly = new int[w * h];
+        Arrays.fill(bagOnly, 0xff1e2430);
+        paintHexTemplate(bagOnly, w, h, doorHex, 16, 16,
                 0.1559f * h, 0.0562f * h, 0.0600f * h, 0.0600f * h,
                 25, 32, 42, 248, 248, 248);
-        assertTrue(matcher.detectEggHeistExitDoor(heist, w, h));
+        assertTrue(matcher.detectEggHeistExitDoor(bagOnly, w, h));
+        // Bag/loot screens share the top-left return/exit style but lack the top-right 3 HUD icons!
+        assertFalse(matcher.detectEggHeistModeHud(bagOnly, w, h));
+
+        // Full Egg Heist HUD with BOTH top-left [<-door] AND top-right 3 icons returns true
+        String[] hudHex = {
+            "111111111111111121111113642111211111113aed5322212111128c9da73112211127e828c8621111126ee629e882211125dfe53dfa9411114cffe45efd872113bfffd48eee982129ffffe7ceeeb8514dffffdaeeeed7723aefeea5deeed993137acddcdedddaa5111234679bcdcbc411111111223457411111111111111111",
+            "1111111112222111111111224752221111111225cca697221111258cfdceda6211127656bffe8782112669ca5dffbb7211387efe6dffed4212997ffb6efeea2215ec5aa6afece72227eea67beeabea2227effeeeeb9eea2226eedeeee8bed72223ad87bde8bdb4122236899bd7ab521222112367633322222211212212212222",
+            "22111111112222112222222344224311222236bdda79b3121224ada89ade8212223ac649dffc7822228d55aeffe8ad4223c94a5bffc4ce7225e78caaee72be8226e9b644ba33ce7225ca836a9426ee61238969a5225ceb31229ba75348ced62124968cdcdeec721122227cdeeda5222122222355542222212222221111122222"
+        };
+        float[] fromRight = {0.3226f, 0.2406f, 0.1590f};
+        int[] heist = bagOnly.clone();
+        for (int t = 0; t < 3; t++) {
+            paintHexTemplate(heist, w, h, hudHex[t], 16, 16,
+                    w - fromRight[t] * h, 0.0559f * h, 0.0570f * h, 0.0570f * h,
+                    25, 32, 42, 248, 248, 248);
+        }
         assertTrue(matcher.detectEggHeistModeHud(heist, w, h));
 
         int[] openWorld = new int[w * h];
@@ -644,6 +660,16 @@ public final class VisionMatcherTest {
         Arrays.fill(dungeon, 0xff5a5d66);
         assertEquals(VisionMatcher.MinimapZone.DUNGEON,
                 matcher.classifyMinimapZone(dungeon, w, h, cx, cy));
+
+        // 50%-blended neon cyan-green (#3ef5b8) route overlay across minimap must still stay DUNGEON
+        int[] dungeonNeon = dungeon.clone();
+        for (int dy = -20; dy <= 20; dy++) {
+            for (int dx = -40; dx <= 40; dx++) {
+                dungeonNeon[(112 + dy) * w + (196 + dx)] = 0xff4c9a8f;
+            }
+        }
+        assertEquals(VisionMatcher.MinimapZone.DUNGEON,
+                matcher.classifyMinimapZone(dungeonNeon, w, h, cx, cy));
 
         int[] outer = new int[w * h];
         Arrays.fill(outer, 0xff6e7b70);

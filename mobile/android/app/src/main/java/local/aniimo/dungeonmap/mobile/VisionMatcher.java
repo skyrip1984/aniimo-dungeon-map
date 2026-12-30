@@ -346,11 +346,11 @@ final class VisionMatcher {
 
     /**
      * Distinguishes true Egg Heist gameplay HUD (outer island or dungeon) from Open World
-     * by requiring the top-left [<-door] exit icon alongside the top-right 3 HUD icons.
+     * and post-match bag/loot screens by strictly requiring BOTH the top-left [<-door] icon
+     * AND the top-right 3 gameplay HUD icons.
      */
     boolean detectEggHeistModeHud(int[] argb, int w, int h) {
-        float door = scoreEggHeistExitDoor(argb, w, h);
-        return (door >= 0.62f && detectEggHeistHud(argb, w, h)) || door >= 0.78f;
+        return scoreEggHeistExitDoor(argb, w, h) >= 0.62f && detectEggHeistHud(argb, w, h);
     }
 
     boolean detectGrabEggLoadingScreen(int[] argb, int w, int h) {
@@ -425,9 +425,11 @@ final class VisionMatcher {
                 int b = px & 0xff;
                 float lum = 0.299f * r + 0.587f * g + 0.114f * b;
                 total++;
-                if (g > r + 6 && g > b + 6 && lum > 40f) grn++;
+                // Restrict to warm foliage/olive greens (r >= b - 12) so our own neon cyan-green
+                // route/edge overlay (#3ef5b8 / #4df5b8, where b > r + 35) never triggers OUTER_ISLAND.
+                if (g > r + 6 && g > b + 8 && r >= b - 12 && lum > 40f) grn++;
                 if (lum > 185f && Math.abs(r - b) < 25) beach++;
-                if (g > r + 20 && g > b + 12 && g > 90) boatG++;
+                if (g > r + 18 && g > b + 14 && r >= b - 12 && g >= 90) boatG++;
             }
         }
         if (total < 24) return MinimapZone.UNKNOWN;
