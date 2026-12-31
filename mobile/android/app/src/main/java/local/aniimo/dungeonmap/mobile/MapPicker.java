@@ -47,19 +47,6 @@ final class MapPicker extends LinearLayout {
         allBtn.setOnClickListener(v -> show(-1));
         cellButtons.put(-1, allBtn);
         headerRow.addView(allBtn, new LayoutParams(LayoutParams.WRAP_CONTENT, Ui.dp(c, 28)));
-
-        if (!repo.outerIslands.isEmpty()) {
-            Button outerBtn = Ui.button(c, "外岛");
-            outerBtn.setTextSize(10);
-            outerBtn.setMinHeight(Ui.dp(c, 28));
-            outerBtn.setMinimumHeight(Ui.dp(c, 28));
-            outerBtn.setPadding(Ui.dp(c, 6), 0, Ui.dp(c, 6), 0);
-            outerBtn.setOnClickListener(v -> show(-2));
-            cellButtons.put(-2, outerBtn);
-            LayoutParams obp = new LayoutParams(LayoutParams.WRAP_CONTENT, Ui.dp(c, 28));
-            obp.leftMargin = Ui.dp(c, 4);
-            headerRow.addView(outerBtn, obp);
-        }
         dirPanel.addView(headerRow, new LayoutParams(-1, Ui.dp(c, 30)));
 
         int btnHeight = Ui.dp(c, landscape ? 44 : 40);
@@ -113,17 +100,6 @@ final class MapPicker extends LinearLayout {
         TextView exitLbl = Ui.text(c, " 后门", 11, MapRepository.EXIT_COLOR);
         legend.addView(exitLbl, new LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT));
 
-        if (!repo.outerIslands.isEmpty() && repo.boatIcon() != null) {
-            View sp2 = new View(c);
-            legend.addView(sp2, new LayoutParams(Ui.dp(c, 10), 1));
-            ImageView boatImg = new ImageView(c);
-            boatImg.setScaleType(ImageView.ScaleType.FIT_CENTER);
-            boatImg.setImageBitmap(repo.boatIcon());
-            legend.addView(boatImg, new LayoutParams(legIconSz, legIconSz));
-            TextView boatLbl = Ui.text(c, " 船", 11, MapRepository.BOAT_COLOR);
-            legend.addView(boatLbl, new LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT));
-        }
-
         dirPanel.addView(legend, new LayoutParams(-1, LayoutParams.WRAP_CONTENT));
 
         scroll = new ScrollView(c);
@@ -160,24 +136,17 @@ final class MapPicker extends LinearLayout {
         Ui.Palette p = Ui.palette(c);
         for (Map.Entry<Integer, Button> entry : cellButtons.entrySet()) {
             boolean active = entry.getKey() == cell;
-            boolean isOuterBtn = entry.getKey() == -2;
             Button b = entry.getValue();
-            int activeColor = isOuterBtn ? p.activeGreen : p.accent;
-            int idleColor = isOuterBtn ? p.activeGreen : p.text;
-            b.setTextColor(active ? activeColor : idleColor);
-            b.setBackground(Ui.background(c, active ? p.accentContainer : p.surfaceVariant, active ? activeColor : 0, 8));
+            b.setTextColor(active ? p.accent : p.text);
+            b.setBackground(Ui.background(c, active ? p.accentContainer : p.surfaceVariant, active ? p.accent : 0, 8));
         }
 
         results.removeAllViews();
         int currentId = MapRepository.prefs(c).getInt("map", 20071);
         List<MapRepository.Dungeon> filtered = new ArrayList<>();
-        if (cell == -2) {
-            filtered.addAll(repo.outerIslands);
-        } else {
-            for (MapRepository.Dungeon map : repo.maps) {
-                if (cell < 0 || map.entranceCell == cell) {
-                    filtered.add(map);
-                }
+        for (MapRepository.Dungeon map : repo.maps) {
+            if (cell < 0 || map.entranceCell == cell) {
+                filtered.add(map);
             }
         }
 

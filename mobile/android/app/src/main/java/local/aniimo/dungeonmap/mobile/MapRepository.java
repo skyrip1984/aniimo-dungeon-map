@@ -332,7 +332,7 @@ final class MapRepository {
     Dungeon selected() {
         int id = prefs(context).getInt("map", 20071);
         Dungeon found = findById(id);
-        return found != null ? found : maps.get(0);
+        return (found != null && !found.outerIsland) ? found : maps.get(0);
     }
 
     private Bitmap decode(String image, int sample) throws Exception {

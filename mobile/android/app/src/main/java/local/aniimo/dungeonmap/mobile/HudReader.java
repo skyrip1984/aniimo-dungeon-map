@@ -261,7 +261,7 @@ final class HudReader {
             int ss = Integer.parseInt(secStr);
             if (ss < 0 || ss >= 60) return -1;
             int total = mm * 60 + ss;
-            return (total >= 0 && total <= maxSec) ? total : -1;
+            return (total > 0 && total <= maxSec) ? total : -1;
         } catch (NumberFormatException ignored) {
             return -1;
         }

@@ -98,6 +98,8 @@ public final class HudReaderTest {
         assertEquals(14 * 60 + 26, HudReader.parseClock(s1, 900));
 
         assertEquals(7 * 60 + 27, HudReader.parseClock("7:27", 600));
+        assertEquals(-1, HudReader.parseClock("0:00", 900));
+        assertEquals(-1, HudReader.parseClock("00:00", 900));
         assertEquals(-1, HudReader.parseClock("99:99", 900));
 
         int[] coins = HudReader.parseCoins("120000/300000");

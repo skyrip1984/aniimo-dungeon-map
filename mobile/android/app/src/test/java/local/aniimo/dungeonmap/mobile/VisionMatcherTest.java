@@ -922,4 +922,48 @@ public final class VisionMatcherTest {
         assertNotNull(lockedHit);
         assertEquals(41014, lockedHit.areaId);
     }
+
+    @Test
+    public void detectsBagScreenAndBlocksFalseMinimapAnchor() {
+        int w = 1584, h = 720;
+        int[] bag = new int[w * h];
+        // Pastel lavender background (matches bag/loot screen)
+        Arrays.fill(bag, 0xffd2dcf6);
+        // Right neutral light-grey card (x in 0.62..0.86*w, y in 0.14..0.90*h)
+        for (int y = Math.round(0.14f * h); y < Math.round(0.90f * h); y++) {
+            for (int x = Math.round(0.62f * w); x < Math.round(0.86f * w); x++) {
+                bag[y * w + x] = 0xffdadde2;
+            }
+        }
+        // Synthetic bright gold chest icons right inside the minimap search ROI
+        for (int y = Math.round(0.12f * h); y < Math.round(0.16f * h); y++) {
+            for (int x = Math.round(0.24f * h); x < Math.round(0.29f * h); x++) {
+                bag[y * w + x] = 0xffffd232;
+            }
+        }
+        VisionMatcher matcher = new VisionMatcher(Collections.emptyList());
+        assertTrue(matcher.detectBagOrLootScreen(bag, w, h));
+        assertFalse(matcher.detectOpenWorldTopBar(bag, w, h));
+        assertNull(matcher.locateMinimap(bag, w, h));
+    }
+
+    @Test
+    public void detectsOpenWorldTopRightIconBar() {
+        int w = 1584, h = 720;
+        int[] frame = new int[w * h];
+        Arrays.fill(frame, 0xff305070);
+        // Paint 4 distinct bright white icons in [0.40..0.72]*h from right, y in [0.025..0.085]*h
+        int[] fromRight = {68, 59, 50, 43};
+        for (int fr : fromRight) {
+            int cx = w - Math.round((fr / 100f) * h);
+            for (int y = Math.round(0.032f * h); y < Math.round(0.078f * h); y++) {
+                for (int x = cx - 10; x <= cx + 10; x++) {
+                    frame[y * w + x] = 0xfff8f8f8;
+                }
+            }
+        }
+        VisionMatcher matcher = new VisionMatcher(Collections.emptyList());
+        assertFalse(matcher.detectBagOrLootScreen(frame, w, h));
+        assertTrue(matcher.detectOpenWorldTopBar(frame, w, h));
+    }
 }
