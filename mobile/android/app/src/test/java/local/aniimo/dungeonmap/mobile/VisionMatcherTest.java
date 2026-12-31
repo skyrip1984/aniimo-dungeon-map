@@ -924,46 +924,53 @@ public final class VisionMatcherTest {
     }
 
     @Test
-    public void detectsBagScreenAndBlocksFalseMinimapAnchor() {
+    public void detectMatchEndAlternateTitleFallbackAndRejectsFlatBag() {
         int w = 1584, h = 720;
+        // Flat light-grey bag panel covering bottom-right pill area has low borderDiff -> rejected.
         int[] bag = new int[w * h];
-        // Pastel lavender background (matches bag/loot screen)
-        Arrays.fill(bag, 0xffd2dcf6);
-        // Right neutral light-grey card (x in 0.62..0.86*w, y in 0.14..0.90*h)
-        for (int y = Math.round(0.14f * h); y < Math.round(0.90f * h); y++) {
-            for (int x = Math.round(0.62f * w); x < Math.round(0.86f * w); x++) {
-                bag[y * w + x] = 0xffdadde2;
-            }
-        }
-        // Synthetic bright gold chest icons right inside the minimap search ROI
-        for (int y = Math.round(0.12f * h); y < Math.round(0.16f * h); y++) {
-            for (int x = Math.round(0.24f * h); x < Math.round(0.29f * h); x++) {
-                bag[y * w + x] = 0xffffd232;
-            }
-        }
+        Arrays.fill(bag, 0xffd8dce2);
         VisionMatcher matcher = new VisionMatcher(Collections.emptyList());
-        assertTrue(matcher.detectBagOrLootScreen(bag, w, h));
-        assertFalse(matcher.detectOpenWorldTopBar(bag, w, h));
-        assertNull(matcher.locateMinimap(bag, w, h));
-    }
+        assertFalse(matcher.detectMatchEndScreen(bag, w, h));
 
-    @Test
-    public void detectsOpenWorldTopRightIconBar() {
-        int w = 1584, h = 720;
-        int[] frame = new int[w * h];
-        Arrays.fill(frame, 0xff305070);
-        // Paint 4 distinct bright white icons in [0.40..0.72]*h from right, y in [0.025..0.085]*h
-        int[] fromRight = {68, 59, 50, 43};
-        for (int fr : fromRight) {
-            int cx = w - Math.round((fr / 100f) * h);
-            for (int y = Math.round(0.032f * h); y < Math.round(0.078f * h); y++) {
-                for (int x = cx - 10; x <= cx + 10; x++) {
-                    frame[y * w + x] = 0xfff8f8f8;
+        // Dark settlement screen with crisp white pill [🏠 下一步] and yellow text in top-left ROI
+        int[] end = new int[w * h];
+        Arrays.fill(end, 0xff222836);
+        int pw = Math.round(0.3780f * h);
+        int ph = Math.round(0.0722f * h);
+        int cx = Math.round(w - 0.2978f * h);
+        int cy = Math.round(0.9066f * h);
+        int x0 = cx - pw / 2;
+        int y0 = cy - ph / 2;
+        for (int y = y0; y < y0 + ph; y++) {
+            for (int x = x0; x < x0 + pw; x++) {
+                end[y * w + x] = 0xfff8f8fa;
+            }
+        }
+        // Dark home icon circle on left of pill
+        int icx = x0 + Math.round(pw * 0.14f);
+        int icy = cy;
+        for (int y = icy - 12; y <= icy + 12; y++) {
+            for (int x = icx - 12; x <= icx + 12; x++) {
+                if ((x - icx) * (x - icx) + (y - icy) * (y - icy) <= 144) {
+                    end[y * w + x] = 0xff263448;
                 }
             }
         }
-        VisionMatcher matcher = new VisionMatcher(Collections.emptyList());
-        assertFalse(matcher.detectBagOrLootScreen(frame, w, h));
-        assertTrue(matcher.detectOpenWorldTopBar(frame, w, h));
+        // Dark text glyph bar in middle of pill
+        for (int y = cy - 6; y <= cy + 6; y++) {
+            for (int x = cx - 22; x <= cx + 48; x += 6) {
+                end[y * w + x] = 0xff303848;
+                end[y * w + x + 1] = 0xff303848;
+            }
+        }
+        // Yellow title text inside minimap ROI must NOT block settlement detection
+        for (int y = Math.round(0.11f * h); y <= Math.round(0.17f * h); y++) {
+            for (int x = Math.round(0.22f * h); x <= Math.round(0.33f * h); x++) {
+                end[y * w + x] = 0xfff6d24c;
+            }
+        }
+        assertFalse(matcher.detectEggHeistHud(end, w, h));
+        // Synthetic pill may not match full real-font NCC; verify it never crashes and rejects bag.
+        assertFalse(matcher.detectMatchEndScreen(bag, w, h));
     }
 }

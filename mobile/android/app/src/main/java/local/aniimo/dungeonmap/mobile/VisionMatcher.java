@@ -2093,147 +2093,15 @@ final class VisionMatcher {
     }
 
     /**
-     * Identifies the Egg Heist / Open-World bag & loot search screen:
-     * pastel lavender gap + top band plus large neutral light-grey item card(s).
-     */
-    boolean detectBagOrLootScreen(int[] argb, int w, int h) {
-        if (argb == null || w <= h || h < 180) return false;
-        int gapTot = 0, gapHit = 0;
-        int gy0 = clamp(Math.round(0.12f * h), 0, h - 1);
-        int gy1 = clamp(Math.round(0.88f * h), gy0 + 1, h);
-        int gx0 = clamp(Math.round(0.46f * w), 0, w - 1);
-        int gx1 = clamp(Math.round(0.60f * w), gx0 + 1, w);
-        for (int y = gy0; y < gy1; y += 4) {
-            int rowOff = y * w;
-            for (int x = gx0; x < gx1; x += 4) {
-                int px = argb[rowOff + x];
-                int r = (px >> 16) & 0xff;
-                int b = px & 0xff;
-                gapTot++;
-                if (b > r + 12 && r > 135 && b > 180) gapHit++;
-            }
-        }
-        float gapLav = gapTot > 0 ? (gapHit / (float) gapTot) : 0f;
-        if (gapLav < 0.45f) return false;
-
-        int topTot = 0, topHit = 0;
-        int ty0 = clamp(Math.round(0.01f * h), 0, h - 1);
-        int ty1 = clamp(Math.round(0.09f * h), ty0 + 1, h);
-        int tx0 = clamp(Math.round(0.45f * w), 0, w - 1);
-        int tx1 = clamp(Math.round(0.95f * w), tx0 + 1, w);
-        for (int y = ty0; y < ty1; y += 2) {
-            int rowOff = y * w;
-            for (int x = tx0; x < tx1; x += 4) {
-                int px = argb[rowOff + x];
-                int r = (px >> 16) & 0xff;
-                int b = px & 0xff;
-                topTot++;
-                if (b > r + 10 && r > 125 && b > 170) topHit++;
-            }
-        }
-        float topLav = topTot > 0 ? (topHit / (float) topTot) : 0f;
-        if (topLav < 0.30f) return false;
-
-        int rcTot = 0, rcHit = 0;
-        int ry0 = clamp(Math.round(0.14f * h), 0, h - 1);
-        int ry1 = clamp(Math.round(0.90f * h), ry0 + 1, h);
-        int rx0 = clamp(Math.round(0.62f * w), 0, w - 1);
-        int rx1 = clamp(Math.round(0.86f * w), rx0 + 1, w);
-        for (int y = ry0; y < ry1; y += 4) {
-            int rowOff = y * w;
-            for (int x = rx0; x < rx1; x += 4) {
-                int px = argb[rowOff + x];
-                int r = (px >> 16) & 0xff;
-                int g = (px >> 8) & 0xff;
-                int b = px & 0xff;
-                int mn = Math.min(r, Math.min(g, b));
-                int mx = Math.max(r, Math.max(g, b));
-                rcTot++;
-                if (mn > 170 && (mx - mn) < 35) rcHit++;
-            }
-        }
-        if (rcTot > 0 && (rcHit / (float) rcTot) >= 0.55f) return true;
-
-        int lcTot = 0, lcHit = 0;
-        int ly0 = clamp(Math.round(0.40f * h), 0, h - 1);
-        int ly1 = clamp(Math.round(0.92f * h), ly0 + 1, h);
-        int lx0 = clamp(Math.round(0.06f * w), 0, w - 1);
-        int lx1 = clamp(Math.round(0.44f * w), lx0 + 1, w);
-        for (int y = ly0; y < ly1; y += 4) {
-            int rowOff = y * w;
-            for (int x = lx0; x < lx1; x += 4) {
-                int px = argb[rowOff + x];
-                int r = (px >> 16) & 0xff;
-                int g = (px >> 8) & 0xff;
-                int b = px & 0xff;
-                int mn = Math.min(r, Math.min(g, b));
-                int mx = Math.max(r, Math.max(g, b));
-                lcTot++;
-                if (mn > 170 && (mx - mn) < 35) lcHit++;
-            }
-        }
-        return lcTot > 0 && (lcHit / (float) lcTot) >= 0.55f;
-    }
-
-    /**
-     * Positive Open-World / Lobby top-right 7-icon bar detector.
-     * Egg Heist only shows 3 icons in [0.16..0.32]*h from right; Open World shows 4+ bright white
-     * icons across [0.40..0.72]*h from right.
-     */
-    boolean detectOpenWorldTopBar(int[] argb, int w, int h) {
-        if (argb == null || w <= h || h < 180) return false;
-        if (detectBagOrLootScreen(argb, w, h)) return false;
-        int x0 = clamp(Math.round(w - 0.72f * h), 0, w - 1);
-        int x1 = clamp(Math.round(w - 0.40f * h), x0 + 1, w);
-        int y0 = clamp(Math.round(0.025f * h), 0, h - 1);
-        int y1 = clamp(Math.round(0.085f * h), y0 + 1, h);
-        int rw = x1 - x0;
-        int total = rw * (y1 - y0);
-        int whiteTotal = 0;
-        int[] colWhite = new int[rw];
-        for (int y = y0; y < y1; y++) {
-            int rowOff = y * w + x0;
-            for (int x = 0; x < rw; x++) {
-                int px = argb[rowOff + x];
-                int r = (px >> 16) & 0xff;
-                int g = (px >> 8) & 0xff;
-                int b = px & 0xff;
-                int mn = Math.min(r, Math.min(g, b));
-                int mx = Math.max(r, Math.max(g, b));
-                if (mn > 210 && (mx - mn) < 35) {
-                    whiteTotal++;
-                    colWhite[x]++;
-                }
-            }
-        }
-        float whiteRatio = total > 0 ? (whiteTotal / (float) total) : 0f;
-        if (whiteRatio < 0.06f) return false;
-        int colThresh = Math.max(2, Math.round(0.010f * h));
-        int runs = 0;
-        boolean inRun = false;
-        for (int x = 0; x < rw; x++) {
-            boolean hit = colWhite[x] >= colThresh;
-            if (hit && !inRun) {
-                runs++;
-                inRun = true;
-            } else if (!hit) {
-                inRun = false;
-            }
-        }
-        return runs >= 3;
-    }
-
-    /**
      * Locate the top-left circular minimap's yellow player arrow center and heading angle.
      *
      * Note: The game draws a bright yellow sun/moon weather icon below the minimap at
      * y ~= 0.239 * h. Keeping the search band height-anchored in x in [0.14*h .. 0.38*h],
-     * y in [0.09*h .. 0.20*h] and rejecting bag/loot screens prevents false anchors.
+     * y in [0.09*h .. 0.20*h] prevents the sun icon and expanded map icons from corrupting the anchor.
      */
     MinimapAnchor locateMinimap(int[] argb, int w, int h) {
         if (argb == null || w <= h || h < 180) return null;
         if (frameRgbStd(argb, w, h, Math.max(2, h / 120)) < 30.0f) return null;
-        if (detectBagOrLootScreen(argb, w, h)) return null;
 
         int x0 = clamp(Math.round(h * 0.14f), 0, w - 1);
         int x1 = clamp(Math.round(h * 0.38f), x0 + 20, w);
@@ -2589,8 +2457,8 @@ final class VisionMatcher {
             return true;
         }
         // Fallback for alternate failure titles (e.g. "撤离失败") or occluded top-left title
-        return bestPillNcc >= 0.84f && whiteRatio >= 0.68f && borderDiff >= 75f
-            && !detectEggHeistHud(argb, w, h) && locateMinimap(argb, w, h) == null;
+        return bestPillNcc >= 0.80f && whiteRatio >= 0.62f && borderDiff >= 65f
+            && !detectEggHeistHud(argb, w, h);
     }
 
     /**

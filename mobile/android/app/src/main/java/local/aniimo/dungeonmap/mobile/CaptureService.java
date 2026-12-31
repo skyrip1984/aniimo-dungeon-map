@@ -57,9 +57,7 @@ public final class CaptureService extends Service {
     private static final long OUTER_SETTLE_GRACE_MS = 4000L;
     private static final float ROOM_VISIT_RADIUS_PX = 85f;
     private static final float SMOOTH_ALPHA = 0.55f;
-    private static final int MATCH_END_CONFIRM_FRAMES = 2;
-    private static final int OPEN_WORLD_EXIT_FRAMES = 6;
-    private static final int OPEN_WORLD_EXIT_FRAMES_DUNGEON = 8;
+    private static final int MATCH_END_CONFIRM_FRAMES = 1;
 
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private SharedPreferences prefs;
@@ -94,7 +92,6 @@ public final class CaptureService extends Service {
     private int dungeonConfirmStreak = 0;
     private int dungeonStableFrames = 0;
     private int weakTrackStreak = 0;
-    private int nonHeistMinimapStreak = 0;
     private int lastRawRemainSec = -1;
     private long noMinimapSinceMs = 0L;
     private int outerAreaId = -1;
@@ -305,7 +302,6 @@ public final class CaptureService extends Service {
             dungeonConfirmStreak = 0;
             dungeonStableFrames = 0;
             weakTrackStreak = 0;
-            nonHeistMinimapStreak = 0;
             lastRawRemainSec = -1;
             noMinimapSinceMs = 0L;
             outerAreaId = -1;
@@ -666,48 +662,23 @@ public final class CaptureService extends Service {
             return;
         }
 
-        // Step A0c: Bag / loot search screen — freeze phase & never trigger Open-World exit or outer switch.
-        if (matcher.detectBagOrLootScreen(argb, w, h)) {
-            tickClocks(nowMs);
-            nonHeistMinimapStreak = 0;
-            outerBigMapStreak = 0;
-            outerRescueStreak = 0;
-            outerConfirmStreak = 0;
-            matchEndStreak = 0;
-            lastDiagStage = "bag_hold:" + phase;
-            maybeLogDiag(nowMs);
-            if (phase == Phase.OUTER_ISLAND) {
-                publishOuter(nowMs);
-            } else {
-                publishCurrent(false, mapLockedByVision
-                        ? ("背包/翻箱中 · 保持地宫 " + matchedMapId)
-                        : "背包/翻箱中 · 保持当前状态");
-            }
-            return;
-        }
-
         // Branch 1: OUTER_ISLAND — detection-only outer state (no outer map displayed).
         if (phase == Phase.OUTER_ISLAND) {
             processOuterIslandFrame(argb, w, h, nowMs);
             return;
         }
 
-        // Branch 2: IN_DUNGEON — require real RGB outer-island big-map match to exit on big-map view.
-        // Never triggers on bag/loot/purple UI backgrounds!
+        // Branch 2: IN_DUNGEON — strictly require a loading transition before leaving to outer island.
         boolean inTransitionFromDungeon = sawTransition
                 && transitionFromPhase == Phase.IN_DUNGEON
                 && nowMs <= transitionWindowUntilMs;
-        VisionMatcher.OuterMatchResult outerBig = matcher.matchOuterIslandBigMap(argb, w, h);
-        if (outerBig != null) {
-            outerBigMapStreak++;
-            if (inTransitionFromDungeon || outerBigMapStreak >= 3) {
+        if (inTransitionFromDungeon) {
+            VisionMatcher.OuterMatchResult outerBig = matcher.matchOuterIslandBigMap(argb, w, h);
+            if (outerBig != null) {
                 sessionOuterAreaId = outerBig.areaId;
                 enterOuterIsland(nowMs, outerBig, false, true);
                 return;
             }
-            lastDiagStage = "outer_big:" + outerBigMapStreak;
-            maybeLogDiag(nowMs);
-            return;
         }
         outerBigMapStreak = 0;
 
@@ -759,10 +730,9 @@ public final class CaptureService extends Service {
         VisionMatcher.MinimapAnchor anchor = matcher.locateMinimap(argb, w, h);
         if (anchor == null) {
             tickClocks(nowMs);
-            nonHeistMinimapStreak = 0;
             if (noMinimapSinceMs == 0L) noMinimapSinceMs = nowMs;
-            if (nowMs - noMinimapSinceMs >= 700L
-                    && VisionMatcher.frameRgbStd(argb, w, h, Math.max(2, h / 120)) < 18f) {
+            if (nowMs - noMinimapSinceMs >= 500L
+                    && VisionMatcher.frameRgbStd(argb, w, h, Math.max(2, h / 120)) < 16f) {
                 if (!sawTransition) transitionFromPhase = phase;
                 sawTransition = true;
                 transitionWindowUntilMs = nowMs + TRANSITION_WINDOW_MS;
@@ -827,11 +797,6 @@ public final class CaptureService extends Service {
             outerConfirmStreak = 0;
             candidateOuterAreaId = -1;
             candidateOuterStreak = 0;
-        }
-
-        // Open-World / Lobby auto-exit detector (minimap visible + zero Egg Heist HUD cues).
-        if (checkOpenWorldExit(argb, w, h, nowMs)) {
-            return;
         }
 
         // If map not yet locked by vision, match from minimap entrance.
@@ -1056,33 +1021,7 @@ public final class CaptureService extends Service {
             return;
         }
 
-        // Strict missed-loading rescue (IN_DUNGEON -> OUTER_ISLAND):
-        // ONLY runs when dungeon tracking is clearly broken (tr == null || tr.ncc < 0.45f),
-        // strictly matches outer door spawns, and requires 4 consecutive strong frames on the same areaId.
-        if (!inTransitionFromDungeon && (tr == null || tr.ncc < 0.40f)) {
-            VisionMatcher.OuterMatchResult outerRescue = matcher.matchOuterIslandAtDoors(
-                    argb, w, h, anchor.cx, anchor.cy, false);
-            if (outerRescue != null && outerRescue.rgbNcc >= 0.76f && outerRescue.mad <= 17.0f) {
-                if (outerRescue.areaId == candidateOuterAreaId) {
-                    outerRescueStreak++;
-                } else {
-                    candidateOuterAreaId = outerRescue.areaId;
-                    outerRescueStreak = 1;
-                }
-                if (outerRescueStreak >= 4) {
-                    sessionOuterAreaId = outerRescue.areaId;
-                    enterOuterIsland(nowMs, outerRescue, false, true);
-                    return;
-                }
-                lastDiagStage = "outer_rescue:" + outerRescue.areaId + ":" + outerRescueStreak;
-                maybeLogDiag(nowMs);
-                return;
-            }
-            outerRescueStreak = 0;
-            candidateOuterAreaId = -1;
-        }
-
-        // Hold position without ever triggering automatic global teleportation.
+        // Hold position without ever triggering automatic global teleportation or non-loading exit.
         lowNccStreak++;
         float bestWeak = tr != null ? tr.ncc : 0f;
         lastNcc = bestWeak;
@@ -1152,25 +1091,6 @@ public final class CaptureService extends Service {
         }
     }
 
-    private boolean checkOpenWorldExit(int[] argb, int w, int h, long nowMs) {
-        boolean anyHeistCue = lastRawRemainSec >= 0
-                || matcher.detectEggHeistModeHud(argb, w, h)
-                || matcher.scoreEggHeistExitDoor(argb, w, h) >= 0.50f;
-        if (anyHeistCue || !matcher.detectOpenWorldTopBar(argb, w, h)) {
-            nonHeistMinimapStreak = 0;
-            return false;
-        }
-        int needFrames = (phase == Phase.IN_DUNGEON) ? OPEN_WORLD_EXIT_FRAMES_DUNGEON : OPEN_WORLD_EXIT_FRAMES;
-        nonHeistMinimapStreak++;
-        lastDiagStage = "non_heist:" + nonHeistMinimapStreak;
-        maybeLogDiag(nowMs);
-        if (nonHeistMinimapStreak >= needFrames) {
-            handleMatchEnded(nowMs, "检测到已离开摸蛋玩法，地图已关闭并转入待机");
-            return true;
-        }
-        return false;
-    }
-
     private void processOuterIslandFrame(int[] argb, int w, int h, long nowMs) {
         // 1. Dungeon big map immediately enters IN_DUNGEON and locks that dungeon.
         VisionMatcher.BigMapResult bigMatch = matcher.matchBigMap(argb, w, h);
@@ -1195,7 +1115,6 @@ public final class CaptureService extends Service {
             hasOuterPosition = true;
             outerMissStreak = 0;
             outerInDgConfirmStreak = 0;
-            nonHeistMinimapStreak = 0;
             candidateOuterAreaId = -1;
             candidateOuterStreak = 0;
             lastNcc = outerBig.rgbNcc;
@@ -1211,7 +1130,6 @@ public final class CaptureService extends Service {
         VisionMatcher.MinimapAnchor oa = matcher.locateMinimap(argb, w, h);
         if (oa == null) {
             tickClocks(nowMs);
-            nonHeistMinimapStreak = 0;
             if (noMinimapSinceMs == 0L) noMinimapSinceMs = nowMs;
             lastAnchorX = -1f;
             lastAnchorY = -1f;
@@ -1225,11 +1143,6 @@ public final class CaptureService extends Service {
         lastAnchorY = oa.cy;
         headingDeg = oa.headingDeg;
         readHudClocks(argb, w, h, oa.cx, oa.cy, nowMs);
-
-        // Open-World / Lobby auto-exit detector (before outer-island match so Open-World grass/sand can't block exit).
-        if (checkOpenWorldExit(argb, w, h, nowMs)) {
-            return;
-        }
 
         // 4. Match real outer-island RGB minimap (locked to sessionOuterAreaId once confirmed).
         boolean doGlobal = !hasOuterPosition || outerMissStreak >= 3 || manualRelocateRequested;
@@ -1476,7 +1389,6 @@ public final class CaptureService extends Service {
         trailPoints.clear();
         lowNccStreak = 0;
         weakTrackStreak = 0;
-        nonHeistMinimapStreak = 0;
         sawTransition = false;
         transitionWindowUntilMs = 0L;
         resetTransitionStreaks();
@@ -1533,7 +1445,6 @@ public final class CaptureService extends Service {
             transitionWindowUntilMs = 0L;
             resetTransitionStreaks();
             weakTrackStreak = 0;
-            nonHeistMinimapStreak = 0;
             lastRawRemainSec = -1;
             lastRemainSec = -1;
             lastTideSec = -1;
