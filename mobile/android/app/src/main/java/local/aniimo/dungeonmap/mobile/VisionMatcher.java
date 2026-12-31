@@ -568,6 +568,11 @@ final class VisionMatcher {
     }
 
     boolean detectGrabEggLoadingScreen(int[] argb, int w, int h) {
+        return detectGrabEggLoadingScreen(argb, w, h, 0, 0, 0, 0);
+    }
+
+    boolean detectGrabEggLoadingScreen(int[] argb, int w, int h,
+                                       int exX0, int exY0, int exX1, int exY1) {
         if (argb == null || w <= h || h < 180) return false;
         float[] sample = new float[LOADING_COLS * LOADING_ROWS * 3];
 
@@ -588,7 +593,7 @@ final class VisionMatcher {
                 sample[idx++] = px & 0xff;
             }
         }
-        float ncc1 = nccWithNormTemplate(sample, LOADING_GRABEGG_NORM);
+        float best = nccWithNormTemplate(sample, LOADING_GRABEGG_NORM);
 
         // Mode 2: Stretch-to-fill fallback
         float yTop2 = 0.18f * h;
@@ -606,7 +611,60 @@ final class VisionMatcher {
             }
         }
         float ncc2 = nccWithNormTemplate(sample, LOADING_GRABEGG_NORM);
-        return Math.max(ncc1, ncc2) >= 0.72f;
+        if (ncc2 > best) best = ncc2;
+
+        if (exX1 > exX0 && exY1 > exY0) {
+            float m1 = maskedLoadingNcc(argb, w, h, x0, xSpan, yTop1, yBot1 - yTop1, exX0, exY0, exX1, exY1);
+            if (m1 > best) best = m1;
+            float m2 = maskedLoadingNcc(argb, w, h, x0, xSpan, yTop2, ySpan2, exX0, exY0, exX1, exY1);
+            if (m2 > best) best = m2;
+        }
+        return best >= 0.72f;
+    }
+
+    private static float maskedLoadingNcc(int[] argb, int w, int h,
+                                          float x0, float xSpan, float yTop, float ySpan,
+                                          int exX0, int exY0, int exX1, int exY1) {
+        int maxCh = LOADING_COLS * LOADING_ROWS * 3;
+        float[] sVals = new float[maxCh];
+        float[] tVals = new float[maxCh];
+        double sSum = 0.0, tSum = 0.0;
+        int cells = 0;
+        int ch = 0;
+        for (int r = 0; r < LOADING_ROWS; r++) {
+            int sy = clamp(Math.round(yTop + ((r + 0.5f) / LOADING_ROWS) * ySpan), 0, h - 1);
+            boolean inY = sy >= exY0 && sy < exY1;
+            int rowOff = sy * w;
+            for (int c = 0; c < LOADING_COLS; c++) {
+                int sx = clamp(Math.round(x0 + ((c + 0.5f) / LOADING_COLS) * xSpan), 0, w - 1);
+                if (inY && sx >= exX0 && sx < exX1) continue;
+                int px = argb[rowOff + sx];
+                int tOff = (r * LOADING_COLS + c) * 3;
+                float sr = (px >> 16) & 0xff;
+                float sg = (px >> 8) & 0xff;
+                float sb = px & 0xff;
+                float tr = LOADING_GRABEGG_NORM[tOff];
+                float tg = LOADING_GRABEGG_NORM[tOff + 1];
+                float tb = LOADING_GRABEGG_NORM[tOff + 2];
+                sVals[ch] = sr; tVals[ch] = tr; sSum += sr; tSum += tr; ch++;
+                sVals[ch] = sg; tVals[ch] = tg; sSum += sg; tSum += tg; ch++;
+                sVals[ch] = sb; tVals[ch] = tb; sSum += sb; tSum += tb; ch++;
+                cells++;
+            }
+        }
+        if (cells < 24) return -1f;
+        float sMean = (float) (sSum / ch);
+        float tMean = (float) (tSum / ch);
+        double sSq = 0.0, tSq = 0.0, dot = 0.0;
+        for (int i = 0; i < ch; i++) {
+            float ds = sVals[i] - sMean;
+            float dt = tVals[i] - tMean;
+            sSq += ds * ds;
+            tSq += dt * dt;
+            dot += ds * dt;
+        }
+        double denom = Math.sqrt(sSq * tSq);
+        return denom > 1e-3 ? (float) (dot / denom) : -1f;
     }
 
     private static final class RgbSample {
@@ -1867,6 +1925,40 @@ final class VisionMatcher {
         return (float) Math.sqrt(var);
     }
 
+    static float frameRgbStdExcluding(int[] argb, int w, int h, int strideStep,
+                                      int exX0, int exY0, int exX1, int exY1) {
+        if (exX1 <= exX0 || exY1 <= exY0) {
+            return frameRgbStd(argb, w, h, strideStep);
+        }
+        int pad = 4;
+        int lx0 = exX0 - pad, ly0 = exY0 - pad, lx1 = exX1 + pad, ly1 = exY1 + pad;
+        int step = Math.max(1, strideStep);
+        double sum = 0.0;
+        double sumSq = 0.0;
+        long pixels = 0;
+        for (int y = 0; y < h; y += step) {
+            int row = y * w;
+            boolean inY = y >= ly0 && y < ly1;
+            for (int x = 0; x < w; x += step) {
+                if (inY && x >= lx0 && x < lx1) continue;
+                int px = argb[row + x];
+                int r = (px >> 16) & 0xff;
+                int g = (px >> 8) & 0xff;
+                int b = px & 0xff;
+                sum += r + g + b;
+                sumSq += r * r + g * g + b * b;
+                pixels++;
+            }
+        }
+        if (pixels < 64) {
+            return frameRgbStd(argb, w, h, strideStep);
+        }
+        long n = pixels * 3;
+        double mean = sum / n;
+        double var = Math.max(0.0, sumSq / n - mean * mean);
+        return (float) Math.sqrt(var);
+    }
+
     /**
      * Match a full-screen dungeon big map (`地图` view).
      * Rejects gameplay screens and outer-island big maps cleanly.
@@ -2687,8 +2779,13 @@ final class VisionMatcher {
         float[] sv = new float[cap];
         float[] ox = new float[cap];
         float[] oy = new float[cap];
+        float[] fSv = new float[cap];
+        float[] fOx = new float[cap];
+        float[] fOy = new float[cap];
         int count = 0;
+        int fCount = 0;
         double sSum = 0.0;
+        double fSum = 0.0;
         float invScale = 1.0f / (scMini * GRID_TO_MAP);
 
         for (int dy = -maxR; dy <= maxR; dy += step) {
@@ -2703,11 +2800,33 @@ final class VisionMatcher {
                 int g = (px >> 8) & 0xff;
                 int b = px & 0xff;
                 float lum = 0.299f * r + 0.587f * g + 0.114f * b;
+                float offX = dx * invScale;
+                float offY = dy * invScale;
                 sv[count] = lum;
-                ox[count] = dx * invScale;
-                oy[count] = dy * invScale;
+                ox[count] = offX;
+                oy[count] = offY;
                 sSum += lum;
                 count++;
+                int sat = Math.max(r, Math.max(g, b)) - Math.min(r, Math.min(g, b));
+                if (lum <= 190f && sat <= 35) {
+                    fSv[fCount] = lum;
+                    fOx[fCount] = offX;
+                    fOy[fCount] = offY;
+                    fSum += lum;
+                    fCount++;
+                }
+            }
+        }
+        if (fCount >= 80) {
+            float fMean = (float) (fSum / fCount);
+            double fSq = 0.0;
+            for (int i = 0; i < fCount; i++) {
+                float c = fSv[i] - fMean;
+                fSv[i] = c;
+                fSq += c * c;
+            }
+            if (Math.sqrt(fSq / fCount) >= 14.0) {
+                return new RingSample(fSv, (float) Math.sqrt(fSq), fOx, fOy, fCount);
             }
         }
         if (count < 24) return null;

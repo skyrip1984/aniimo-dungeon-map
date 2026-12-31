@@ -369,7 +369,11 @@ final class DungeonView extends View {
             routePath.reset();
             routePath.moveTo(tx + tp[0] * scale, ty + tp[1] * scale);
             for (int i = 2; i < tp.length; i += 2) {
-                routePath.lineTo(tx + tp[i] * scale, ty + tp[i + 1] * scale);
+                if (Math.hypot(tp[i] - tp[i - 2], tp[i + 1] - tp[i - 1]) > 120.0) {
+                    routePath.moveTo(tx + tp[i] * scale, ty + tp[i + 1] * scale);
+                } else {
+                    routePath.lineTo(tx + tp[i] * scale, ty + tp[i + 1] * scale);
+                }
             }
             playerPaint.setStyle(Paint.Style.STROKE);
             playerPaint.setStrokeCap(Paint.Cap.ROUND);

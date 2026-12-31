@@ -973,4 +973,21 @@ public final class VisionMatcherTest {
         // Synthetic pill may not match full real-font NCC; verify it never crashes and rejects bag.
         assertFalse(matcher.detectMatchEndScreen(bag, w, h));
     }
+
+    @Test
+    public void frameRgbStdExcludingIgnoresCenteredBrightOverlay() {
+        int w = 1584, h = 720;
+        int[] frame = new int[w * h];
+        // Pure black loading screen with a bright white/grey overlay covering the center
+        int exX0 = 320, exY0 = 40, exX1 = 1260, exY1 = 680;
+        for (int y = exY0; y < exY1; y++) {
+            for (int x = exX0; x < exX1; x++) {
+                frame[y * w + x] = (((x + y) & 16) == 0) ? 0xffe0e4e8 : 0xff202830;
+            }
+        }
+        float fullStd = VisionMatcher.frameRgbStd(frame, w, h, 6);
+        float borderStd = VisionMatcher.frameRgbStdExcluding(frame, w, h, 6, exX0, exY0, exX1, exY1);
+        assertTrue("Expected fullStd inflated by overlay, got " + fullStd, fullStd > 20f);
+        assertTrue("Expected pure black outside overlay, got " + borderStd, borderStd < 1f);
+    }
 }

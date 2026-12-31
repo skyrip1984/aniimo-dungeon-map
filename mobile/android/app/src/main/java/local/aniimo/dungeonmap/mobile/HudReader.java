@@ -53,6 +53,10 @@ final class HudReader {
             "...###..", "..####..", ".#####..", "...###..", "...###..", "...###..",
             "...###..", "...###..", "...###..", "...###..", ".#######", ".#######"
         }),
+        new GlyphTemplate('1', new String[]{
+            "######..", "######..", ".....##.", ".....##.", ".....##.", ".....##.",
+            ".....##.", ".....##.", ".....##.", ".....##.", ".....##.", ".....##."
+        }),
         new GlyphTemplate('2', new String[]{
             ".#####..", "#######.", "##...###", ".....###", ".....##.", "....###.",
             "...###..", "..###...", ".###....", "###.....", "########", "########"
@@ -102,8 +106,8 @@ final class HudReader {
         float xL = minimapCx - 0.104f * h;
 
         String timerStr = readStrip(argb, w, h,
-                Math.round(xL + 0.005f * h), Math.round(0.484f * h),
-                Math.round(xL + 0.115f * h), Math.round(0.520f * h));
+                Math.round(xL + 0.019f * h), Math.round(0.482f * h),
+                Math.round(xL + 0.120f * h), Math.round(0.522f * h));
         int remainSec = parseClock(timerStr, 900);
 
         String tideStr = readStrip(argb, w, h,
@@ -112,8 +116,8 @@ final class HudReader {
         int tideSec = parseClock(tideStr, 600);
 
         String coinsStr = readStrip(argb, w, h,
-                Math.round(xL + 0.20f * h), Math.round(0.393f * h),
-                Math.round(xL + 0.39f * h), Math.round(0.424f * h));
+                Math.round(xL + 0.18f * h), Math.round(0.385f * h),
+                Math.round(xL + 0.68f * h), Math.round(0.432f * h));
         int[] coinsPair = parseCoins(coinsStr);
 
         return new Reading(remainSec, tideSec, coinsPair[0], coinsPair[1]);
@@ -225,6 +229,7 @@ final class HudReader {
         for (GlyphTemplate t : TEMPLATES) {
             if (t.ch == ':' && aspect > 0.45f) continue;
             if (t.ch == '1' && aspect > 0.78f) continue;
+            if (t.ch != '1' && t.ch != ':' && aspect < 0.36f) continue;
             float inter = 0f;
             float union = 0f;
             for (int i = 0; i < GW * GH; i++) {

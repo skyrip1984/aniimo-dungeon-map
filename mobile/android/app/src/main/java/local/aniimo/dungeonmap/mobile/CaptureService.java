@@ -130,6 +130,8 @@ public final class CaptureService extends Service {
     private boolean keyUsed = false;
     private int lastRemainSec = -1;
     private long lastRemainAtMs = 0L;
+    private int pendingRemainSec = -1;
+    private int pendingRemainStreak = 0;
     private int lastTideSec = -1;
     private long lastTideAtMs = 0L;
     private int lastCoins = 0;
@@ -303,6 +305,8 @@ public final class CaptureService extends Service {
             dungeonStableFrames = 0;
             weakTrackStreak = 0;
             lastRawRemainSec = -1;
+            pendingRemainSec = -1;
+            pendingRemainStreak = 0;
             noMinimapSinceMs = 0L;
             outerAreaId = -1;
             sessionOuterAreaId = -1;
@@ -646,8 +650,23 @@ public final class CaptureService extends Service {
         }
         matchEndStreak = 0;
 
+        // Compute exclusion rectangle for our own expanded overlay in capture coords.
+        Rect overlayRect = LiveTrackingState.getExpandedOverlayRect();
+        int exX0 = 0, exY0 = 0, exX1 = 0, exY1 = 0;
+        float cover = 0f;
+        if (overlayRect != null && realW > 0 && realH > 0) {
+            cover = (Math.max(0, overlayRect.width()) * (float) Math.max(0, overlayRect.height()))
+                    / Math.max(1f, realW * (float) realH);
+            float sx = w / (float) realW;
+            float sy = h / (float) realH;
+            exX0 = Math.round(overlayRect.left * sx);
+            exY0 = Math.round(overlayRect.top * sy);
+            exX1 = Math.round(overlayRect.right * sx);
+            exY1 = Math.round(overlayRect.bottom * sy);
+        }
+
         // Step A0b: GrabEgg loading screen signals outer<->dungeon scene transition.
-        if (matcher.detectGrabEggLoadingScreen(argb, w, h)) {
+        if (matcher.detectGrabEggLoadingScreen(argb, w, h, exX0, exY0, exX1, exY1)) {
             if (!sawTransition) {
                 transitionFromPhase = phase;
             }
@@ -681,21 +700,6 @@ public final class CaptureService extends Service {
             }
         }
         outerBigMapStreak = 0;
-
-        // Compute exclusion rectangle for our own expanded overlay in capture coords.
-        Rect overlayRect = LiveTrackingState.getExpandedOverlayRect();
-        int exX0 = 0, exY0 = 0, exX1 = 0, exY1 = 0;
-        float cover = 0f;
-        if (overlayRect != null && realW > 0 && realH > 0) {
-            cover = (Math.max(0, overlayRect.width()) * (float) Math.max(0, overlayRect.height()))
-                    / Math.max(1f, realW * (float) realH);
-            float sx = w / (float) realW;
-            float sy = h / (float) realH;
-            exX0 = Math.round(overlayRect.left * sx);
-            exY0 = Math.round(overlayRect.top * sy);
-            exX1 = Math.round(overlayRect.right * sx);
-            exY1 = Math.round(overlayRect.bottom * sy);
-        }
 
         // Step A: Primary — Dungeon big-map auto-matching (near-100% accuracy even under 99% fog).
         // Run ONLY before a map is locked for this run; once locked, never switch maps mid-run.
@@ -732,7 +736,7 @@ public final class CaptureService extends Service {
             tickClocks(nowMs);
             if (noMinimapSinceMs == 0L) noMinimapSinceMs = nowMs;
             if (nowMs - noMinimapSinceMs >= 500L
-                    && VisionMatcher.frameRgbStd(argb, w, h, Math.max(2, h / 120)) < 16f) {
+                    && VisionMatcher.frameRgbStdExcluding(argb, w, h, Math.max(2, h / 120), exX0, exY0, exX1, exY1) < 16f) {
                 if (!sawTransition) transitionFromPhase = phase;
                 sawTransition = true;
                 transitionWindowUntilMs = nowMs + TRANSITION_WINDOW_MS;
@@ -943,18 +947,17 @@ public final class CaptureService extends Service {
         tr = matcher.trackMinimapConnected(
                 matchedMapId, argb, w, h, anchor.cx, anchor.cy,
                 playerX, playerY, predX, predY, hasOdom, maxWalkPx);
-        weakTrackStreak = (tr == null || tr.ncc < 0.52f) ? Math.min(weakTrackStreak + 1, 10) : 0;
+        weakTrackStreak = (tr == null || tr.ncc < 0.45f) ? Math.min(weakTrackStreak + 1, 10) : 0;
 
         // Long featureless corridor recovery (e.g. 20073 straight corridor -> boss room beyond 184px):
-        // Expand strictly floor-connected BFS horizon progressively when tight match weakens.
-        if (weakTrackStreak >= 2) {
-            float wideMaxWalk = Math.min(760f, 260f + 160f * (weakTrackStreak - 2));
+        // Require sustained very weak tracking & high-confidence target so turning camera in key rooms never teleports.
+        if (weakTrackStreak >= 4) {
+            float wideMaxWalk = Math.min(760f, 260f + 160f * (weakTrackStreak - 4));
             VisionMatcher.TrackResult wtr = matcher.trackMinimapConnected(
                     matchedMapId, argb, w, h, anchor.cx, anchor.cy,
                     playerX, playerY, playerX, playerY, false, wideMaxWalk);
-            if (wtr != null && wtr.ncc >= 0.62f
-                    && (tr == null || wtr.ncc >= tr.ncc + 0.14f)
-                    && (wtr.margin >= 0.04f || wtr.ncc >= 0.72f)) {
+            if (wtr != null && wtr.ncc >= 0.74f && wtr.margin >= 0.10f
+                    && (tr == null || wtr.ncc >= tr.ncc + 0.20f)) {
                 playerX = wtr.mapX;
                 playerY = wtr.mapY;
                 lastGoodTrackMs = nowMs;
@@ -1050,7 +1053,7 @@ public final class CaptureService extends Service {
     private void readHudClocks(int[] argb, int w, int h, float cx, float cy, long nowMs) {
         HudReader.Reading hud = hudReader.read(argb, w, h, cx, cy);
         lastRawRemainSec = hud.remainSec;
-        if (hud.remainSec >= 0) {
+        if (hud.remainSec > 0) {
             // Fresh-match timer reset guard: if a brand new 15-min match starts while on OUTER_ISLAND,
             // clear stale session dungeon state from the previous match.
             if (phase == Phase.OUTER_ISLAND && sessionDungeonMapId > 0
@@ -1063,9 +1066,40 @@ public final class CaptureService extends Service {
                 visitedRooms.clear();
                 lastPlan = null;
                 outerTrailPoints.clear();
+                lastRemainSec = hud.remainSec;
+                lastRemainAtMs = nowMs;
+                pendingRemainSec = -1;
+                pendingRemainStreak = 0;
+            } else {
+                int expected = (lastRemainSec > 0 && lastRemainAtMs > 0)
+                        ? Math.max(0, lastRemainSec - (int) ((nowMs - lastRemainAtMs) / 1000L))
+                        : -1;
+                if (expected < 0 || Math.abs(hud.remainSec - expected) <= 25) {
+                    lastRemainSec = hud.remainSec;
+                    lastRemainAtMs = nowMs;
+                    pendingRemainSec = -1;
+                    pendingRemainStreak = 0;
+                } else {
+                    if (pendingRemainSec > 0 && Math.abs(hud.remainSec - pendingRemainSec) <= 8) {
+                        pendingRemainStreak++;
+                    } else {
+                        pendingRemainSec = hud.remainSec;
+                        pendingRemainStreak = 1;
+                    }
+                    if (pendingRemainStreak >= 3) {
+                        lastRemainSec = hud.remainSec;
+                        lastRemainAtMs = nowMs;
+                        pendingRemainSec = -1;
+                        pendingRemainStreak = 0;
+                    } else if (lastRemainSec > 0 && lastRemainAtMs > 0) {
+                        int elapsed = (int) ((nowMs - lastRemainAtMs) / 1000L);
+                        if (elapsed > 0) {
+                            lastRemainSec = Math.max(0, lastRemainSec - elapsed);
+                            lastRemainAtMs += elapsed * 1000L;
+                        }
+                    }
+                }
             }
-            lastRemainSec = hud.remainSec;
-            lastRemainAtMs = nowMs;
         } else if (lastRemainSec > 0 && lastRemainAtMs > 0) {
             int elapsed = (int) ((nowMs - lastRemainAtMs) / 1000L);
             if (elapsed > 0) {
@@ -1446,6 +1480,8 @@ public final class CaptureService extends Service {
             resetTransitionStreaks();
             weakTrackStreak = 0;
             lastRawRemainSec = -1;
+            pendingRemainSec = -1;
+            pendingRemainStreak = 0;
             lastRemainSec = -1;
             lastTideSec = -1;
             noMinimapSinceMs = 0L;
@@ -1563,6 +1599,8 @@ public final class CaptureService extends Service {
             if (fromBigMap) {
                 lastRemainSec = 900;
                 lastRemainAtMs = nowMs;
+                pendingRemainSec = -1;
+                pendingRemainStreak = 0;
             }
             LiveTrackingState.resetRunForMap(mapId);
             final String msg = fromManual
